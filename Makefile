@@ -1555,6 +1555,6 @@ check-account-history-one-valgrind: .build/account_history_one_wss_driver
 	mkdir -p .build
 	$(CC) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L $(CFLAGS) -std=c99 -pedantic -Wall -Wextra -Werror -Iinclude -Isrc $(CURL_CFLAGS) $(JANSSON_CFLAGS) $(LDFLAGS) -o $@ tests/test_checkpoint_admission.c src/fs.c $(HISTORY_PURE_SOURCES) $(HISTORY_PAGE_SUPPORT) $(RENDER_SOURCES) $(CURL_LIBS) $(JANSSON_LIBS) $(LDLIBS)
 
-.build/test_window_open_cleanup: tests/test_window_open_cleanup.c src/fs.c $(FS_HEADERS)
+.build/test_window_open_cleanup: tests/test_window_open_cleanup.c src/fs.c src/naming.c $(FS_HEADERS)
 	mkdir -p .build
 	$(CC) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L $(CFLAGS) -std=c99 -pedantic -Wall -Wextra -Werror -Iinclude -Isrc $(LDFLAGS) -o $@ tests/test_window_open_cleanup.c src/naming.c $(LDLIBS)
