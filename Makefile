@@ -249,7 +249,12 @@ check-account-components: $(ACCOUNT_COMPONENT_TARGETS)
 	.build/test_account_sinks_hot_bind
 	.build/test_account_sinks_hot_status
 	.build/test_account_output_hot
-	for argument in --fault=1 --fault=2 --fault=3 --fault=4 --fault=5 --capacity; do .build/test_account_output_hot "$$argument" || exit $$?; done
+	.build/test_account_output_hot --fault=1
+	.build/test_account_output_hot --fault=2
+	.build/test_account_output_hot --fault=3
+	.build/test_account_output_hot --fault=4
+	.build/test_account_output_hot --fault=5
+	.build/test_account_output_hot --capacity
 	.build/test_account_output_hot_status
 	.build/test_account_output_hot_status_plain
 	.build/test_account_dispatch_hot
@@ -455,7 +460,12 @@ check-unit: .build/test_checkpoint_admission .build/test_window_open_cleanup .bu
 	.build/test_account_sinks_hot_bind
 	.build/test_account_sinks_hot_status
 	.build/test_account_output_hot
-	for argument in --fault=1 --fault=2 --fault=3 --fault=4 --fault=5 --capacity; do .build/test_account_output_hot "$$argument" || exit $$?; done
+	.build/test_account_output_hot --fault=1
+	.build/test_account_output_hot --fault=2
+	.build/test_account_output_hot --fault=3
+	.build/test_account_output_hot --fault=4
+	.build/test_account_output_hot --fault=5
+	.build/test_account_output_hot --capacity
 	.build/test_account_output_hot_status
 	.build/test_account_output_hot_status_plain
 	.build/test_account_registry
@@ -559,7 +569,12 @@ check: $(CHECK_TARGETS)
 	.build/test_account_sinks_hot_bind
 	.build/test_account_sinks_hot_status
 	.build/test_account_output_hot
-	for argument in --fault=1 --fault=2 --fault=3 --fault=4 --fault=5 --capacity; do .build/test_account_output_hot "$$argument" || exit $$?; done
+	.build/test_account_output_hot --fault=1
+	.build/test_account_output_hot --fault=2
+	.build/test_account_output_hot --fault=3
+	.build/test_account_output_hot --fault=4
+	.build/test_account_output_hot --fault=5
+	.build/test_account_output_hot --capacity
 	.build/test_account_output_hot_status
 	.build/test_account_output_hot_status_plain
 	.build/test_account_registry
@@ -1236,7 +1251,12 @@ check-account-resources: $(ACCOUNT_RESOURCE_TARGETS)
 	.build/test_account_sinks_hot_bind
 	.build/test_account_sinks_hot_status
 	.build/test_account_output_hot
-	for argument in --fault=1 --fault=2 --fault=3 --fault=4 --fault=5 --capacity; do .build/test_account_output_hot "$$argument" || exit $$?; done
+	.build/test_account_output_hot --fault=1
+	.build/test_account_output_hot --fault=2
+	.build/test_account_output_hot --fault=3
+	.build/test_account_output_hot --fault=4
+	.build/test_account_output_hot --fault=5
+	.build/test_account_output_hot --capacity
 	.build/test_account_output_hot_status
 	.build/test_account_output_hot_status_plain
 
@@ -1551,7 +1571,7 @@ check-account-history-one-valgrind: .build/account_history_one_wss_driver
 	GIN_HISTORY_ONE_SETUP_PROFILE=instrumented-positive GIN_HISTORY_ONE_PREFIX="valgrind --trace-children=yes --error-exitcode=99 --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all --log-file=.build/history-one-valgrind-$$$$.%p.log" GIN_HISTORY_ONE_DRIVER=$${PWD}/.build/account_history_one_wss_driver GIN_HISTORY_ONE_ROOT=$${PWD}/.build/history-one-root-$$$$ GIN_HISTORY_ONE_RECEIPT=$${PWD}/.build/history-one-root-$$$$/receipt.json $(PYTHON) -m unittest discover -s tests -p test_account_history_one_wss.py -v
 
 
-.build/test_checkpoint_admission: tests/test_checkpoint_admission.c src/checkpoint.c src/checkpoint.h src/fs.c $(FS_HEADERS) $(HISTORY_PURE_SOURCES) $(HISTORY_PAGE_SUPPORT) $(HISTORY_HEADERS) $(RENDER_SOURCES) src/render_values.h
+.build/test_checkpoint_admission: include/gin_phoenix.h src/connect_values.h src/json_evidence.h tests/test_checkpoint_admission.c src/checkpoint.c src/checkpoint.h src/fs.c $(FS_HEADERS) $(HISTORY_PURE_SOURCES) $(HISTORY_PAGE_SUPPORT) $(HISTORY_HEADERS) $(RENDER_SOURCES) src/render_values.h
 	mkdir -p .build
 	$(CC) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L $(CFLAGS) -std=c99 -pedantic -Wall -Wextra -Werror -Iinclude -Isrc $(CURL_CFLAGS) $(JANSSON_CFLAGS) $(LDFLAGS) -o $@ tests/test_checkpoint_admission.c src/fs.c $(HISTORY_PURE_SOURCES) $(HISTORY_PAGE_SUPPORT) $(RENDER_SOURCES) $(CURL_LIBS) $(JANSSON_LIBS) $(LDLIBS)
 
