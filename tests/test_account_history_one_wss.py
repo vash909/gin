@@ -26,6 +26,25 @@ from ws_fixture_frames import server_frame, take_client_frame
 FOCUSED = '/networks/one/channels/Aaron/messages?limit=50&after=0'
 CONFIG = {'server': 'grappa', 'protocol_version': 36, 'min_protocol_version': 3}
 
+def expected_http_close(error, path, cancelled_request, rejection_observed):
+    """Only a selected response after an observed client rejection may close."""
+    return (isinstance(error, (ssl.SSLEOFError, ConnectionResetError)) and path == FOCUSED
+            and cancelled_request and rejection_observed)
+
+class HTTPClosurePolicy(unittest.TestCase):
+    def test_reset_requires_observed_selected_request_rejection(self):
+        error = ConnectionResetError(104, 'synthetic reset')
+        self.assertTrue(expected_http_close(error, FOCUSED, True, True))
+        for path, cancelled, observed in ((FOCUSED, False, True), (FOCUSED, True, False),
+                                           ('/me', True, True), ('/socket/websocket', True, True)):
+            self.assertFalse(expected_http_close(error, path, cancelled, observed))
+
+    def test_other_transport_errors_still_fail(self):
+        for error in (TimeoutError('synthetic timeout'), OSError('synthetic I/O'),
+                      ssl.SSLError('synthetic TLS refusal')):
+            self.assertFalse(expected_http_close(error, FOCUSED, True, True))
+        self.assertTrue(expected_http_close(ssl.SSLEOFError('synthetic EOF'), FOCUSED, True, True))
+
 def decode_fd_probe(wire: bytes, fd: int, dev: int, ino: int, size: int) -> tuple[int, int, int]:
     """Snapshot of a child FD slot, not universal open-file-description identity."""
     assert len(wire) == 48, 'FD_PROBE malformed/truncated record'
@@ -122,6 +141,7 @@ class QuietHistory(unittest.TestCase):
             def worker(raw):
                 c = None
                 cancelled_request = False
+                phase, path = 'tls-setup', '<unparsed>'
                 try:
                     raw.settimeout(4)
                     c = ctx.wrap_socket(raw, server_side=True)
@@ -139,6 +159,7 @@ class QuietHistory(unittest.TestCase):
                     headers = dict(x.split(': ', 1) for x in lines[1:])
                     state['paths'].append(path)
                     if path.startswith('/socket/'):
+                        phase = 'wss'
                         state['upgrades'] += 1
                         assert state['upgrades'] == 1
                         assert headers['Sec-WebSocket-Protocol'] == 'phoenix,base64url.bearer.phx.' + base64.b64encode(TOKEN.encode()).decode().rstrip('=')
@@ -271,15 +292,19 @@ class QuietHistory(unittest.TestCase):
                                           'server_time': 123, 'id': rowid}
                                          for rowid, body in ((10, 'rest-ten'), (20, 'rest-twenty'))]
                         body = json.dumps(value).encode()
+                        phase = 'http-response'
                         try:
                             c.sendall(b'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ' + str(len(body)).encode() + b'\r\n\r\n' + body)
-                        except ssl.SSLEOFError:
+                        except (ssl.SSLEOFError, ConnectionResetError) as error:
                             # Only this held request, marked after client rejection.
-                            if not (cancelled_request and path == FOCUSED and rejection_observed.is_set()):
+                            if not expected_http_close(error, path, cancelled_request, rejection_observed.is_set()):
                                 raise
-                            state['held_receipt']['qualified_tls_write_eof'] = True
+                            state['held_receipt']['qualified_http_write_close'] = {
+                                'type': type(error).__name__, 'phase': phase, 'path': path,
+                                'cancelled_request': cancelled_request,
+                                'rejection_observed': rejection_observed.is_set()}
                 except BaseException as error:
-                    state['errors'].append(type(error).__name__ + ': ' + str(error))
+                    state['errors'].append(type(error).__name__ + ': ' + str(error) + ' phase=' + phase + ' path=' + path)
                 finally:
                     if c is not None:
                         c.close()

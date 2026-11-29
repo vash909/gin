@@ -105,3 +105,12 @@ The deterministic seams do not authenticate a receiver or qualify native TLS;
 the loopback HTTPS/WSS fixtures cover that separate boundary. Neither covers
 live Grappa deployment compatibility or recipient delivery. Required CI on the
 final PR revision remains necessary before accepting this roadmap step.
+
+The fixture retains worker phase/path diagnostics for cancellation failures.
+A focused HTTP response write may report SSL EOF or TCP reset after the native
+client has rejected the episode. Only that exact route, marked cancelled and
+released after the parent has independently observed the typed rejection and
+preserved output/checkpoint state, accepts those two close variants. The receipt
+records the actual exception type and phase. Startup/authentication/WSS failures,
+timeouts, unrelated paths and unconfirmed resets remain errors; pure policy
+regressions enforce those negative boundaries.
