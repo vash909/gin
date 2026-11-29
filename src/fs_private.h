@@ -40,4 +40,10 @@ struct gin_fs_pair_result { int error; int mutation_attempted; int cleanup_faile
 struct gin_fs_pair_result gin_root_pair_prepare_named(const struct gin_root *,
     const char *, const char *, const char *, gin_fs_name_prepare_fn,
     struct gin_fs_pair *);
+
+/* Existing-only traversal with independent close accounting; no repair/retry. */
+struct gin_fs_open_result { int fd, error, cleanup_failed; };
+struct gin_fs_open_result gin_root_window_open_checked_named(const struct gin_root *,
+    const char *, const char *, const char *, gin_fs_name_prepare_fn);
+
 #endif

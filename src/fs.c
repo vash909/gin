@@ -708,3 +708,37 @@ done:
     if (r.error) errno = r.error;
     return r;
 }
+
+/* O_DIRECTORY proves these descriptors cannot alias a regular lock inode. */
+static int checked_input_dir(int parent, const char *component, int *cleanup)
+{
+    int fd = openat(parent, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd >= 0 && check_dir(fd) < 0) {
+        int saved = errno;
+        if (close(fd) < 0) *cleanup = 1;
+        errno = saved; return -1;
+    }
+    return fd;
+}
+struct gin_fs_open_result gin_root_window_open_checked_named(const struct gin_root *root,
+    const char *network, const char *target, const char *types, gin_fs_name_prepare_fn prepare)
+{
+    struct gin_fs_open_result r = {-1, 0, 0};
+    struct gin_name name; int netfd, winfd, saved;
+    if (!root || root->rootfd < 0 || root->lockfd < 0 || !prepare) {
+        r.error = EINVAL; return r;
+    }
+    if (prepare(network, target, types, &name) < 0 || check_dir(root->rootfd) < 0) {
+        r.error = errno; return r;
+    }
+    netfd = checked_input_dir(root->rootfd, name.network_component, &r.cleanup_failed);
+    if (netfd < 0) { r.error = errno; return r; }
+    winfd = checked_input_dir(netfd, name.window_component, &r.cleanup_failed);
+    saved = winfd < 0 ? errno : 0;
+    if (close(netfd) < 0) {
+        r.cleanup_failed = 1;
+        if (!saved) saved = errno;
+        if (winfd >= 0) { if (close(winfd) < 0) r.cleanup_failed = 1; winfd = -1; }
+    }
+    r.fd = winfd; r.error = saved; return r;
+}

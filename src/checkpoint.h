@@ -36,6 +36,13 @@ enum gin_checkpoint_code gin_checkpoint_open(const struct gin_root *,
 enum gin_checkpoint_code gin_checkpoint_open_named(const struct gin_root *,
     const struct gin_history_scope *, int output,
     struct gin_checkpoint **, struct gin_checkpoint_progress *, gin_fs_name_prepare_fn);
+/* Hot admission retains primary failure and independent nested-close taint.
+ * An unidentifiable metadata FD or proven lock alias is quarantined until
+ * process exit: no retry/reclamation handle. Stop admission on cleanup taint. */
+struct gin_checkpoint_open_result { enum gin_checkpoint_code code; int cleanup_failed; };
+struct gin_checkpoint_open_result gin_checkpoint_open_named_checked(const struct gin_root *,
+    const struct gin_history_scope *, int, struct gin_checkpoint **,
+    struct gin_checkpoint_progress *, gin_fs_name_prepare_fn);
 /* Explicit network storage for STATUS with exact target "$server" only.
  * Existing network directory and its borrowed append out; never window fallback.
  * Same binary v1 key, validation, ownership and publication rules as above.

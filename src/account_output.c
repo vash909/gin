@@ -201,8 +201,11 @@ struct gin_account_output_result gin_account_output_hot_append(struct gin_accoun
  if(check.code!=GIN_ACCOUNT_ROOT_OK || check.cleanup_failed) {
   r.code=GIN_CHECKPOINT_UNSAFE;r.cleanup_failed=check.cleanup_failed;goto fail;
  }
- r.code=gin_checkpoint_open_named(h->root,&staged.scope,staged.fd,
-     &staged.checkpoint,&staged.progress,gin_account_name_prepare);
+ {
+  struct gin_checkpoint_open_result opened=gin_checkpoint_open_named_checked(h->root,
+      &staged.scope,staged.fd,&staged.checkpoint,&staged.progress,gin_account_name_prepare);
+  r.code=opened.code;r.cleanup_failed=opened.cleanup_failed;
+ }
  if(r.code!=GIN_CHECKPOINT_OK && r.code!=GIN_CHECKPOINT_UNKNOWN) goto fail;
  if(fstat(staged.fd,&staged.expected)) { r.code=GIN_CHECKPOINT_IO;goto fail; }
  h->entries[h->count]=staged;++h->count;r.code=GIN_CHECKPOINT_OK;return r;

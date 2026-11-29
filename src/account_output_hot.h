@@ -15,9 +15,9 @@
  * INVALID covers null, duplicate bind, generation/order/capacity rejection;
  * SCOPE covers active/receiver identity mismatch; UNSAFE covers sink taint.
  * Admitted I/O failure stops further admission. Root checks precede checkpoint
- * I/O; no lease reopening. No rollback/replay. Nested checkpoint open/load close
- * errors remain partly discarded by unchanged helpers; complete fault accounting
- * is NOT promised. Existing partial append/published ambiguity is unchanged.
+ * I/O; no lease reopening. No rollback/replay. Checked checkpoint traversal/load preserves primary errors and
+ * independent cleanup taint. Unidentifiable metadata/lock aliases are retained
+ * until process exit, without a reclamation handle; never retry close. Existing partial append/published ambiguity is unchanged.
  * Close checkpoints/output before sinks/root/registry or other borrowed owners. */
 struct gin_account_output_result gin_account_output_hot_bind(
  struct gin_account_output *, const struct gin_account_registry *,
