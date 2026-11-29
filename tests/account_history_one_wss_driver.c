@@ -1,6 +1,7 @@
 /* Quiet QUERY focused history composition. Zero/UNKNOWN anchors remain zero:
  * LIVE IDs are never promoted to processing prefixes. Not account READY. */
 #include "account_history_one.h"
+#include "account_history_handoff.h"
 #include "account_receive_hot.h"
 #include "account_dispatch_hot.h"
 #include "account_output_hot.h"
@@ -101,7 +102,7 @@ int main(int argc,char **argv)
  const struct gin_topology_window *old; const char *old_name;
  const struct gin_connect_topic_status *old_sources[9];
  struct stat before,after,root_before,root_after,lock_before,lock_after;
- int held,probe,held_negative; int oldfd,rootfd,lockfd; size_t index=SIZE_MAX,i; unsigned n;
+ int held,probe,held_negative,expanded,do_handoff,status_traffic,rest_conflict,pending_mode,before_pending;unsigned expected_rows,expected_live,expected_old; int oldfd,rootfd,lockfd; size_t index=SIZE_MAX,i; unsigned n;
  /* Closed private positive setup profile; never inferred from a wrapper.
   * The shared HTTP settings cover startup AND fresh history preflights.
   * HTTP total, JOIN, recovery/held/negative and parent bounds stay unchanged. */
@@ -118,7 +119,7 @@ int main(int argc,char **argv)
  R(probe_flags>=0 && (probe_flags&O_NONBLOCK)!=0);
  memset(&probe_action,0,sizeof(probe_action)); probe_action.sa_handler=probe_stat;
  R(sigemptyset(&probe_action.sa_mask)==0 && sigaction(SIGUSR1,&probe_action,&previous_probe_action)==0);
- R(argc==5 || instrumented); held_negative=!strcmp(argv[4],"held-unsupported"); held=!strcmp(argv[4],"held") || held_negative; probe=!strcmp(argv[4],"unsupported") || !strcmp(argv[4],"metadata"); R(held || probe || !strcmp(argv[4],"quiet")); alarm(14); R(strlen(argv[1])<sizeof(c.origin)); strcpy(c.origin,argv[1]);
+ R(argc==5 || instrumented); expanded=!strcmp(argv[4],"overlap")||!strcmp(argv[4],"handoff");do_handoff=!strcmp(argv[4],"handoff"); before_pending=!strncmp(argv[4],"pending-before-",15);pending_mode=!strncmp(argv[4],"pending-",8);status_traffic=!strcmp(argv[4],"status");rest_conflict=!strcmp(argv[4],"rest-conflict");held_negative=!strcmp(argv[4],"held-unsupported")||!strncmp(argv[4],"id-",3)||(pending_mode&&!before_pending); held=!strcmp(argv[4],"held") || held_negative || !strcmp(argv[4],"old-duplicate") || expanded || status_traffic || rest_conflict;expected_old=held?(status_traffic?2u:1u):0u;expected_rows=expanded?4u:held?2u:0u;expected_live=expanded?3u:0u; probe=!strcmp(argv[4],"unsupported") || !strcmp(argv[4],"metadata") || before_pending; R(held || probe || !strcmp(argv[4],"quiet")); alarm(14); R(strlen(argv[1])<sizeof(c.origin)); strcpy(c.origin,argv[1]);
  strcpy(c.subject_id,"22345678-1234-1234-1234-123456789abc"); strcpy(c.subject_name,"Alice"); strcpy(c.token,"fixture-token.DO-NOT-LOG");
  settings.http.origin=c.origin; settings.http.ca_file=argv[2]; settings.http.connect_ms=instrumented ? 1400 : 700; settings.http.total_ms=1500;
  settings.policy.client_protocol=4; settings.policy.required_server_protocol=4; settings.join_ms=2500;
@@ -185,8 +186,9 @@ int main(int argc,char **argv)
  {
   struct gin_account_history_one_input input={0};
   struct gin_account_history_one_result result;
+  struct gin_account_history_handoff *handoff=NULL;
   struct gin_history_status status;
-  struct timespec now;
+  struct timespec now;const struct gin_topology *adopted=gin_account_dispatch_hot_topology(d);
   R(clock_gettime(CLOCK_MONOTONIC,&now)==0);
   input.root=&root;input.sinks=sinks;input.plan=plan;input.receiver=a;
   input.dispatcher=d;input.output=out;input.registry=registry;input.scope=&scope;
@@ -198,8 +200,17 @@ int main(int argc,char **argv)
   R(probe_fd_valid(oldfd)); probe_target=(sig_atomic_t)oldfd;
   result=gin_account_history_one(&input);
   probe_target=-1;
-  if(!strcmp(argv[4],"unsupported") || held_negative) {
-   if(held_negative) {
+  if(!strcmp(argv[4],"unsupported") || held_negative || rest_conflict || pending_mode) {
+   if(rest_conflict)R(result.code==GIN_HISTORY_CONFLICT&&result.incomplete&&!result.retained&&!result.appended&&result.old_appended==1);
+   if(pending_mode) {
+    R(result.code==GIN_HISTORY_STALE&&result.pending&&result.incomplete&&!result.retained&&!result.appended);
+    R(result.old_appended==(before_pending?0u:1u)&&!result.pages&&!gin_account_receive_count(a));
+    R(gin_account_registry_generation(registry)==1&&gin_account_registry_window_count(registry)==3);
+    R(gin_account_dispatch_hot_topology(d)==adopted);
+    R(gin_topology_window_count(gin_account_inventory_topology(result.pending))==(strstr(argv[4],"change")?4u:3u));
+    inventory=result.pending;
+    printf("HELD_PENDING generation=1 changed=%d old_appended=%u selected_appended=0\n",strstr(argv[4],"change")!=NULL,before_pending?0u:1u);fflush(stdout);
+   } else if(held_negative) {
     const struct gin_live_view *head=gin_account_receive_peek(a);
     const struct gin_connect_topic_status *source=gin_account_receive_source(a,9);
     R(result.code==GIN_HISTORY_ROUTE && !result.drained && result.incomplete && !result.retained);
@@ -217,12 +228,12 @@ int main(int argc,char **argv)
   }
   if(result.code!=GIN_HISTORY_OK) fprintf(stderr,"HISTORY code=%d pages=%lu\n",result.code,(unsigned long)result.pages);
   R(result.code==GIN_HISTORY_OK && result.drained && !result.incomplete && !result.stopped);
-  R(result.pages==1 && result.appended==(held?2u:0u) && result.old_appended==(held?1u:0u) && result.output_attempted==held);
+  R(result.pages==1 && result.appended==expected_rows && result.old_appended==expected_old && result.output_attempted==held);
   if(held) R(result.output.code==GIN_CHECKPOINT_OK && result.output.checkpoint.published && !result.output.cleanup_failed && !result.output.checkpoint.cleanup_failed);
   R(!result.pending && result.retained && !result.cleanup_failed && !result.quarantined);
   status=gin_history_recovery_status(result.retained);
-  R(status.state==GIN_HISTORY_VISIBLE_DRAINED && status.pages==1 && status.rows==(held?2u:0u) && !status.live_rows && status.fetch_after==(held?20:0) && status.unknown_before);
-  R(gin_history_page_count(gin_history_recovery_view(result.retained))==(held?2u:0u));
+  R(status.state==GIN_HISTORY_VISIBLE_DRAINED && status.pages==1 && status.rows==expected_rows && status.live_rows==expected_live && status.fetch_after==(held?20:0) && status.unknown_before);
+  R(gin_history_page_count(gin_history_recovery_view(result.retained))==expected_rows);
   if(held) {
    const struct gin_history_page *v=gin_history_recovery_view(result.retained);
    const struct gin_history_scope *s=gin_history_page_scope(v);
@@ -236,15 +247,38 @@ int main(int argc,char **argv)
   R(root_before.st_dev==root_after.st_dev && root_before.st_ino==root_after.st_ino && lock_before.st_dev==lock_after.st_dev && lock_before.st_ino==lock_after.st_ino);
   for(i=0;i<9;i++) R(gin_account_receive_source(a,i)==old_sources[i] && old_sources[i]->state==GIN_CONNECT_TOPIC_JOINED);
   R(!strcmp(gin_account_receive_source(a,6)->join_ref,"7") && gin_account_receive_epoch(a)==1);
-  printf("NEW_HISTORY_VISIBLE_DRAINED pages=1 rows=%u after=0 unknown=1 cursor=%u old_appended=%u selected_appended=%u\n",held?2u:0u,held?20u:0u,held?1u:0u,held?2u:0u);fflush(stdout);
-  /* This quiet tracer does not establish the separate live handoff policy. */
+  R(gin_account_history_handoff_take(&result,1,&handoff)==GIN_HISTORY_OK&&handoff&&!result.retained);
+  R(gin_account_history_handoff_check(handoff,&input,1)==GIN_HISTORY_OK);
+  printf("NEW_HISTORY_VISIBLE_DRAINED pages=1 rows=%u after=0 unknown=1 cursor=%u old_appended=%u selected_appended=%u\n",expected_rows,held?20u:0u,expected_old,expected_rows);fflush(stdout);
+  if(do_handoff) {
+   size_t step;
+   for(step=0;step<3;step++) {
+    enum gin_history_code classified;
+    waithead(a);
+    R(gin_account_history_handoff_check(handoff,&input,1)==GIN_HISTORY_IGNORE);
+    R(gin_account_history_handoff_check(handoff,&input,0)==GIN_HISTORY_OK);
+    attest(out,&root,sinks,plan,a,registry,&scope,d,1);
+    R(gin_account_receive_state(a)==GIN_CONNECT_READY&&gin_account_receive_epoch(a)==scope.epoch);
+    R(gin_account_dispatch_next_inventory_typed(d,&dest,&record,&page,&inventory)==GIN_SESSION_OK);
+    R(!inventory&&record&&page&&dest.window_index==2&&dest.network_index==0);
+    classified=gin_account_history_handoff_classify(handoff,gin_account_registry_generation(registry),page);
+    R(classified==(step==0?GIN_HISTORY_IGNORE:step==1?GIN_HISTORY_OK:GIN_HISTORY_CONFLICT));
+    if(classified==GIN_HISTORY_OK)R(gin_account_output_append(out,&dest,record,0).code==GIN_CHECKPOINT_OK);
+    gin_render_record_free(record);record=NULL;gin_history_page_free(page);page=NULL;
+   }
+   R(gin_account_history_handoff_check(handoff,&input,1)==GIN_HISTORY_CONFLICT);
+   progress(out,2);
+   puts("HANDOFF fresh=1 duplicates=1 conflicts=1 anchor=0 unknown=1 ready_after_conflict=0");fflush(stdout);
+  }
+  puts("INPUT_GUARD_OK generation=1");fflush(stdout);
+  gin_account_history_handoff_free(handoff);
   gin_history_recovery_free(result.retained);
  }
 cleanup:
  R(sigaction(SIGUSR1,&previous_probe_action,NULL)==0);
  R(close((int)probe_output)==0); probe_output=-1;
  R(gin_account_output_close(&out)==0); R(gin_account_sinks_close(sinks)==0); R(gin_root_release(&root)==0);
- gin_account_dispatch_free(d); gin_account_receive_close(a);
+ gin_account_dispatch_free(d); gin_account_inventory_free(inventory);inventory=NULL; gin_account_receive_close(a);
  R(!gin_account_receive_cleanup_failed(a) && !gin_account_receive_quarantined(a)); gin_account_receive_free(a);
  gin_account_registry_free(registry); gin_account_plan_free(sorted); gin_account_plan_free(plan); gin_topology_free(cold); gin_topology_free(base);
  gin_credential_clear(&c); gin_http_global_cleanup(); puts("CLEANUP_COMPLETE"); fflush(stdout); return 0;

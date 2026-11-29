@@ -177,6 +177,9 @@ Keep historical failed runs, unresolved causes and missing evidence explicit.
         adopted, and no failed/incomplete recovery exposes a usable FIFO.
         Keep REST fetch cursor, LIVE IDs, processing anchor and user read cursor
         distinct; preserve UNKNOWN baselines and partial-append/crash ambiguity.
+        See [focused recovery and guarded LIVE handoff](docs/FOCUSED_HISTORY.md)
+        for the ownership/admission contract, evidence map and remaining owner
+        integration boundary; current-revision required PR CI qualifies this unit.
 
       - **18.4.3 — Wire the dynamic owner admission state machine.** Connect
         inventory proposal, append-only registry delta, subscription/ACK,

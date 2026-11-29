@@ -349,3 +349,10 @@ an earlier decoder build qualifies a changed linked decoder or current-head CI.
 The [18.4.1 resource-admission evidence](RESOURCE_ADMISSION.md) maps incremental
 filesystem/checkpoint/output fault cases and the real capacity boundary to their
 registered tests, including explicit quarantine and legacy cleanup limits.
+
+The [18.4.2 focused-history evidence](FOCUSED_HISTORY.md) maps the retained and
+expanded HTTPS/WSS scenarios, deterministic clock/stop/pressure/output seams,
+and guarded handoff units. Run `make check-account-history-one` for the native
+fixture, or `make .build/test_account_history_one .build/test_history_handoff`
+then run those units directly. Shared Valgrind checks execute the complete native
+fixture and `check-history-one-units-valgrind`; no live server is contacted.
