@@ -162,9 +162,12 @@ path to a first beta; post-beta E2EE is tracked separately.
 - [Security policy](SECURITY.md)
 - [Manual](man/gin.1)
 
-CI exercises Linux GCC/Clang, FreeBSD, musl, BSD make, sanitizers,
-static analysis and staged installation. Main is PR-only with a required CI
-gate, including for administrators. Passing main builds produce source archives
+Runtime CI exercises complete Linux GCC/Clang, FreeBSD, musl and sanitizer
+suites, focused BSD make/NDEBUG checks, static analysis, Valgrind and staged
+installation. Documentation-only PRs use link/integrity and CI policy checks;
+main and manual runs retain the runtime matrix. `sh scripts/check.sh` runs one
+native suite locally; `--full` reproduces the Linux profiles. Main is PR-only
+with a required CI gate, including for administrators. Passing main builds produce source archives
 and SHA-256 checksums, not signed binaries or production deployments.
 
 MIT licensed. Only attributed protocol documentation and its upstream license

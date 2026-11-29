@@ -433,7 +433,111 @@ check-account-components: $(ACCOUNT_COMPONENT_TARGETS)
 	mkdir -p .build
 	$(CC) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L $(CFLAGS) -std=c99 -pedantic -Wall -Wextra -Werror -Iinclude $(LDFLAGS) -o $@ tests/test_phoenix_refs.c src/phoenix_refs.c $(LDLIBS)
 
-check: all $(ACCOUNT_COMPONENT_TARGETS) .build/test_checkpoint_fault .build/test_checkpoint .build/gin_cleanup_fault .build/test_http_control .build/gin_receive_observer .build/gin_owner_fault $(AUTHORITY_JSON_TARGETS) .build/test_session_operation .build/test_session_topology_fidelity .build/test_session_live_queue .build/test_session_live_queue_owned .build/test_live_json_fidelity .build/test_session_clock .build/test_connect_drain .build/test_session_config .build/test_session_owner .build/test_session_owner_whitebox $(HISTORY_TARGETS) .build/test_liveness_backoff .build/test_connect_liveness .build/liveness_driver .build/test_command .build/test_control .build/control_driver .build/test_connect_query .build/query_driver .build/test_send .build/test_send_payload .build/test_send_reply .build/send_driver .build/test_render .build/test_render_escape .build/test_render_time .build/test_render_output .build/render_driver .build/connect_driver .build/test_connect .build/test_connect_protocols .build/test_connect_topic .build/test_phoenix .build/test_phoenix_stream .build/test_phoenix_collect .build/test_phoenix_refs .build/test_topology .build/test_topology_lookup .build/topology_driver .build/protocol_driver .build/test_protocol_parse .build/test_auth_bounds .build/credential_driver .build/test_credential .build/auth_driver .build/test_http_request .build/http_driver .build/test_http_bounds .build/test_naming .build/lock_holder .build/fifo_consumer .build/test_input .build/runtime_consumer .build/test_runtime_api .build/runtime_boundaries .build/runtime_stderr
+CHECK_TARGETS = all $(ACCOUNT_COMPONENT_TARGETS) .build/test_checkpoint_fault .build/test_checkpoint .build/gin_cleanup_fault .build/test_http_control .build/gin_receive_observer .build/gin_owner_fault $(AUTHORITY_JSON_TARGETS) .build/test_session_operation .build/test_session_topology_fidelity .build/test_session_live_queue .build/test_session_live_queue_owned .build/test_live_json_fidelity .build/test_session_clock .build/test_connect_drain .build/test_session_config .build/test_session_owner .build/test_session_owner_whitebox $(HISTORY_TARGETS) .build/test_liveness_backoff .build/test_connect_liveness .build/liveness_driver .build/test_command .build/test_control .build/control_driver .build/test_connect_query .build/query_driver .build/test_send .build/test_send_payload .build/test_send_reply .build/send_driver .build/test_render .build/test_render_escape .build/test_render_time .build/test_render_output .build/render_driver .build/connect_driver .build/test_connect .build/test_connect_protocols .build/test_connect_topic .build/test_phoenix .build/test_phoenix_stream .build/test_phoenix_collect .build/test_phoenix_refs .build/test_topology .build/test_topology_lookup .build/topology_driver .build/protocol_driver .build/test_protocol_parse .build/test_auth_bounds .build/credential_driver .build/test_credential .build/auth_driver .build/test_http_request .build/http_driver .build/test_http_bounds .build/test_naming .build/lock_holder .build/fifo_consumer .build/test_input .build/runtime_consumer .build/test_runtime_api .build/runtime_boundaries .build/runtime_stderr
+
+check-build: $(CHECK_TARGETS)
+
+check-unit: .build/test_credential_identity .build/test_account_root_hot_fault .build/test_account_fs_hot_fault .build/test_account_sinks_hot .build/test_account_sinks_hot_bind .build/test_account_sinks_hot_status .build/test_account_output_hot .build/test_account_output_hot_status .build/test_account_output_hot_status_plain .build/test_account_registry .build/test_account_dispatch_hot .build/test_account_receive_hot .build/test_status_projection .build/test_status_projection_fidelity .build/test_status_render .build/test_connect_replan .build/test_account_sinks .build/test_account_sinks_fault .build/test_account_naming .build/test_account_plan .build/test_account_plan_fault .build/test_account_live_queue .build/test_account_root .build/test_account_root_fault .build/test_account_checkpoint .build/test_account_network_checkpoint .build/test_account_receive_control .build/test_authority_json_config .build/test_authority_json_identity .build/test_authority_json_store .build/test_authority_json_connect .build/test_session_operation .build/test_session_topology_fidelity .build/test_session_live_queue .build/test_session_live_queue_owned .build/test_live_json_fidelity .build/test_session_clock .build/test_checkpoint .build/test_checkpoint_fault .build/test_history_page .build/test_history_owned .build/test_history_live .build/test_history_recovery .build/test_history_path .build/test_history_evidence .build/test_render_plain .build/test_liveness_backoff .build/test_connect_liveness .build/test_command .build/test_control .build/test_connect_query .build/test_send .build/test_send_payload .build/test_send_reply .build/test_render .build/test_render_escape .build/test_render_time .build/test_render_output .build/test_connect .build/test_connect_protocols .build/test_connect_topic .build/test_phoenix .build/test_phoenix_stream .build/test_phoenix_collect .build/test_phoenix_refs .build/test_topology .build/test_topology_lookup .build/test_protocol_parse .build/test_auth_bounds .build/test_credential .build/test_http_request .build/test_http_control .build/test_http_bounds .build/test_naming .build/test_input .build/test_session_config .build/test_session_owner .build/test_session_owner_whitebox .build/test_connect_drain .build/test_connect_hot .build/test_connect_hot_fault
+	.build/test_credential_identity
+	.build/test_account_root_hot_fault
+	.build/test_account_fs_hot_fault
+	HOT_FAULT= .build/test_account_sinks_hot
+	HOT_FAULT=missing .build/test_account_sinks_hot
+	HOT_FAULT=mismatch .build/test_account_sinks_hot
+	HOT_FAULT=symlink .build/test_account_sinks_hot
+	HOT_FAULT=postpair .build/test_account_sinks_hot
+	HOT_FAULT=taint .build/test_account_sinks_hot
+	.build/test_account_sinks_hot_bind
+	.build/test_account_sinks_hot_status
+	.build/test_account_output_hot
+	.build/test_account_output_hot_status
+	.build/test_account_output_hot_status_plain
+	.build/test_account_registry
+	.build/test_account_dispatch_hot
+	.build/test_account_receive_hot
+	.build/test_status_projection
+	.build/test_status_projection_fidelity
+	.build/test_status_render
+	.build/test_connect_replan
+	.build/test_account_sinks
+	.build/test_account_sinks_fault
+	.build/test_account_naming
+	.build/test_account_plan
+	.build/test_account_plan_fault
+	.build/test_account_live_queue
+	.build/test_account_root
+	.build/test_account_root_fault
+	.build/test_account_checkpoint
+	.build/test_account_network_checkpoint
+	.build/test_account_receive_control
+	.build/test_authority_json_config mutation
+	.build/test_authority_json_config sweep
+	.build/test_authority_json_identity mutation
+	.build/test_authority_json_identity sweep
+	.build/test_authority_json_store mutation
+	.build/test_authority_json_store sweep
+	.build/test_authority_json_connect ack-mutation
+	.build/test_authority_json_connect ack-sweep
+	.build/test_authority_json_connect ack-null
+	.build/test_authority_json_connect severance-mutation
+	.build/test_authority_json_connect severance-code-mutation
+	.build/test_authority_json_connect severance-null
+	.build/test_authority_json_connect severance-sweep
+	.build/test_session_operation
+	.build/test_session_topology_fidelity
+	.build/test_session_live_queue
+	.build/test_session_live_queue_owned
+	.build/test_live_json_fidelity codec
+	.build/test_live_json_fidelity render
+	.build/test_session_clock
+	.build/test_checkpoint
+	.build/test_checkpoint_fault pre
+	.build/test_checkpoint_fault post
+	.build/test_history_page
+	.build/test_history_owned
+	.build/test_history_live
+	.build/test_history_recovery
+	.build/test_history_path
+	.build/test_history_evidence
+	.build/test_render_plain
+	.build/test_liveness_backoff
+	.build/test_connect_liveness
+	.build/test_command
+	.build/test_control
+	.build/test_connect_query
+	.build/test_send
+	.build/test_send_payload
+	.build/test_send_reply
+	.build/test_render
+	.build/test_render_escape
+	.build/test_render_time
+	.build/test_render_output
+	.build/test_connect
+	.build/test_connect_protocols
+	.build/test_connect_topic
+	.build/test_phoenix
+	.build/test_phoenix_stream
+	.build/test_phoenix_collect
+	.build/test_phoenix_refs
+	.build/test_topology
+	.build/test_topology_lookup
+	.build/test_protocol_parse
+	.build/test_auth_bounds
+	.build/test_credential
+	.build/test_http_request
+	.build/test_http_control
+	.build/test_http_bounds
+	.build/test_naming
+	.build/test_input
+	.build/test_session_config
+	.build/test_session_owner
+	.build/test_session_owner_whitebox
+	.build/test_connect_drain
+	.build/test_connect_hot
+	.build/test_connect_hot_fault
+
+check: $(CHECK_TARGETS)
+	$(PYTHON) tests/test_ci_policy.py
 	GIN_HISTORY_ONE_DRIVER=$${PWD}/.build/account_history_one_wss_driver GIN_HISTORY_ONE_ROOT=$${PWD}/.build/history-one-root-$$$$ GIN_HISTORY_ONE_RECEIPT=$${PWD}/.build/history-one-root-$$$$/receipt.json $(PYTHON) -m unittest discover -s tests -p test_account_history_one_wss.py -v
 	.build/test_credential_identity
 	.build/test_account_root_hot_fault

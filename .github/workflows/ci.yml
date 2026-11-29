@@ -14,7 +14,40 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      runtime: ${{ steps.classify.outputs.runtime }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Select validation profile
+        id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            git diff --name-only -z "$BASE" HEAD > "$RUNNER_TEMP/changed-paths"
+            runtime=$(python3 scripts/ci_policy.py classify < "$RUNNER_TEMP/changed-paths")
+          else
+            runtime=true
+          fi
+          echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
+
+  documentation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: sh scripts/check-docs.sh
+      - run: python3 tests/test_ci_policy.py PolicyTests.test_docs_only PolicyTests.test_unknown_empty_and_mixed_require_runtime PolicyTests.test_gate_checks_expected_jobs PolicyTests.test_gate_rejects_failed_classification
+
   portable:
+    needs: changes
+    if: needs.changes.outputs.runtime == 'true'
     name: portable (${{ matrix.os }}, ${{ matrix.cc }})
     strategy:
       fail-fast: false
@@ -32,55 +65,60 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libjansson-dev pkg-config openssl
-      - name: Build native WebSocket curl
-        env:
-          TMPDIR: ${{ runner.temp }}
-          GIN_CURL_PREFIX: ${{ runner.temp }}/gin-curl
-        run: |
-          sh scripts/build-host-curl.sh
-          echo "CURL_CONFIG=$GIN_CURL_PREFIX/bin/curl-config" >> "$GITHUB_ENV"
+      - name: Restore or build native WebSocket curl
+        uses: ./.github/actions/host-curl
       - name: Build and test strict C99/POSIX
         env:
           CC: ${{ matrix.cc }}
         run: make CC="$CC" CURL_CONFIG="${CURL_CONFIG:-curl-config}" check
       - name: Verify staged installation behavior
         run: python3 tests/test_install.py make
-      - name: Verify staged install and uninstall
-        run: |
-          make DESTDIR="$PWD/.build/stage" PREFIX=/usr install
-          .build/stage/usr/bin/gin --version
-          make DESTDIR="$PWD/.build/stage" PREFIX=/usr uninstall
-          test ! -e .build/stage/usr/bin/gin
-          test ! -e .build/stage/usr/share/man/man1/gin.1
 
   compatibility:
+    needs: changes
+    if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
-    # Three complete profiles plus dependency setup exceeded the former budget.
+    # One complete musl suite, focused make/NDEBUG checks and dependency setup.
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install developer tools
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends musl-tools bmake cmake curl xz-utils bzip2 libcurl4-openssl-dev libjansson-dev pkg-config openssl
+      - name: Fingerprint musl toolchain
+        id: musl-toolchain
+        run: |
+          compiler=$(cc --version)
+          packages=$(dpkg-query -W gcc musl-dev musl-tools cmake libc6-dev)
+          fingerprint=$(printf '%s\n%s\n' "$compiler" "$packages" | sha256sum | cut -d ' ' -f 1)
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+      - name: Cache pinned musl dependencies
+        id: musl-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/gin-musl
+          key: musl-${{ runner.os }}-${{ runner.arch }}-${{ steps.musl-toolchain.outputs.fingerprint }}-${{ hashFiles('scripts/build-musl-http.sh') }}
       - name: Build pinned musl TLS dependencies
+        if: steps.musl-cache.outputs.cache-hit != 'true'
         env:
           GIN_MUSL_PREFIX: ${{ runner.temp }}/gin-musl
           TMPDIR: ${{ runner.temp }}
         run: sh scripts/build-musl-http.sh
       - name: musl libc and actual musl TLS libcurl
         run: make CC=musl-gcc CURL_CONFIG="$RUNNER_TEMP/gin-musl/bin/curl-config" JANSSON_CFLAGS="-I$RUNNER_TEMP/gin-musl/include" JANSSON_LIBS="-L$RUNNER_TEMP/gin-musl/lib -ljansson" LDFLAGS=-static check
-      - name: Build native WebSocket curl
-        env:
-          TMPDIR: ${{ runner.temp }}
-          GIN_CURL_PREFIX: ${{ runner.temp }}/gin-curl
-        run: |
-          sh scripts/build-host-curl.sh
-          echo "CURL_CONFIG=$GIN_CURL_PREFIX/bin/curl-config" >> "$GITHUB_ENV"
+      - name: Restore or build native WebSocket curl
+        uses: ./.github/actions/host-curl
       - name: BSD make
-        run: make clean && bmake CC=cc CURL_CONFIG="$CURL_CONFIG" check
+        run: |
+          make clean
+          bmake CC=cc CURL_CONFIG="$CURL_CONFIG" check-build
+          python3 tests/test_make_dependencies.py bmake
+          python3 tests/test_install.py bmake
       - name: Assertions remain active with NDEBUG
-        run: make clean && make CC=gcc CURL_CONFIG="$CURL_CONFIG" CFLAGS='-O2 -DNDEBUG' check
+        run: make clean && make CC=gcc CURL_CONFIG="$CURL_CONFIG" CFLAGS='-O2 -DNDEBUG' check-unit
 
   freebsd:
+    needs: changes
+    if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -106,6 +144,8 @@ jobs:
             test ! -e .build/stage/usr/share/man/man1/gin.1
 
   analysis:
+    needs: changes
+    if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
     # Static checks and sanitizers have a budget independent of Valgrind.
     timeout-minutes: 40
@@ -113,13 +153,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install analysis tools
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends cppcheck shellcheck valgrind libcurl4-openssl-dev libjansson-dev pkg-config openssl
-      - name: Build native WebSocket curl
-        env:
-          TMPDIR: ${{ runner.temp }}
-          GIN_CURL_PREFIX: ${{ runner.temp }}/gin-curl
-        run: |
-          sh scripts/build-host-curl.sh
-          echo "CURL_CONFIG=$GIN_CURL_PREFIX/bin/curl-config" >> "$GITHUB_ENV"
+      - name: Restore or build native WebSocket curl
+        uses: ./.github/actions/host-curl
       - name: Documentation and script checks
         run: |
           python3 scripts/check_docs.py
@@ -135,6 +170,8 @@ jobs:
         run: make CC=gcc CURL_CONFIG="$CURL_CONFIG" CFLAGS='-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie' LDFLAGS='-fsanitize=address,undefined -no-pie' check
 
   valgrind:
+    needs: changes
+    if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
     # The combined job exhausted 40 minutes while Valgrind still progressed.
     # Keep the full ownership and instrumentation sequence in its own budget.
@@ -143,110 +180,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install analysis tools
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends cppcheck shellcheck valgrind libcurl4-openssl-dev libjansson-dev pkg-config openssl
-      - name: Build native WebSocket curl
-        env:
-          TMPDIR: ${{ runner.temp }}
-          GIN_CURL_PREFIX: ${{ runner.temp }}/gin-curl
-        run: |
-          sh scripts/build-host-curl.sh
-          echo "CURL_CONFIG=$GIN_CURL_PREFIX/bin/curl-config" >> "$GITHUB_ENV"
-      - name: Valgrind
-        run: |
-          make clean
-          make CC=gcc CURL_CONFIG="$CURL_CONFIG" check
-          sudo env TMPDIR="$PWD/.build/root-tests" python3 tests/test_cli.py
-          sudo env TMPDIR="$PWD/.build/root-tests" python3 tests/test_locking.py
-          sudo env TMPDIR="$PWD/.build/root-tests" python3 tests/test_input.py
-          sudo env TMPDIR="$PWD/.build/root-tests" python3 tests/test_runtime.py
-          sudo env TMPDIR="$PWD/.build/root-tests" python3 tests/test_session_permissions.py
-          sudo env TMPDIR="$PWD/.build/root-tests" python3 tests/test_credentials.py
-          GIN_RUNTIME_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_runtime.py
-          GIN_HTTP_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_http.py HTTPTests.test_tls_trust_and_hostname
-          GIN_AUTH_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_auth.py AuthTests.test_stateful_revocation_and_explicit_persistence
-          GIN_CONNECT_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_connect.py
-          GIN_LIVENESS_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_liveness.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_liveness.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_history_initial.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_history_new_window.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_history_epoch.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_history_retry.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_checkpoint_catchup.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_checkpoint.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_cleanup_control.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_reconnect.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_start_recovery.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_start_deadline.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_http_control.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_recovery_http_control.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_live_http.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_live_control_http.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_live_http_recovery.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_live_preflight_stop.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_backoff_control.py
-          GIN_RENDER_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_render.py
-          sudo env TMPDIR="$PWD/.build/root-tests" .build/test_render_output
-          GIN_SEND_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_send.py
-          GIN_CONTROL_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_control.py
-          GIN_QUERY_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_query.py
-          GIN_HISTORY_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_history_http.py
-          GIN_HISTORY_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_history_http_control.py
-          GIN_HISTORY_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_history.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_failures.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_backlog.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_reception.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_outbound.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_operations.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_controls.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_query.py
-          GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_query_recovery.py
-          GIN_SESSION_BINARY=.build/gin_receive_observer GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_admission.py
-          GIN_SESSION_BINARY=.build/gin_owner_fault GIN_SESSION_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_session_owner_faults.py
-          valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all .build/test_live_json_fidelity render
-          sudo env TMPDIR="$PWD/.build/root-tests" python3 tests/test_control.py ControlTests.test_local_rejections_before_discovery
-          for mode in pre post; do
-            valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all .build/test_checkpoint_fault "$mode"
-          done
-          for unit in test_checkpoint test_session_operation test_session_topology_fidelity test_session_live_queue test_session_live_queue_owned test_session_clock test_live_json_fidelity test_connect_drain test_session_config test_session_owner test_session_owner_whitebox test_history_page test_history_owned test_history_live test_history_recovery test_history_path test_history_evidence test_render_plain test_liveness_backoff test_connect_liveness test_command test_control test_connect_query test_send test_send_payload test_send_reply test_render test_render_escape test_render_time test_render_output test_connect test_connect_protocols test_connect_topic test_phoenix test_phoenix_stream test_phoenix_collect test_phoenix_refs; do
-            valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all ".build/$unit"
-          done
-          for unit in test_authority_json_config test_authority_json_identity test_authority_json_store; do
-              for mode in mutation sweep; do
-                  valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all ".build/$unit" "$mode"
-              done
-          done
-          for mode in ack-mutation ack-sweep ack-null severance-mutation severance-code-mutation severance-null severance-sweep; do
-              valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all .build/test_authority_json_connect "$mode"
-          done
-          valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all .build/test_topology
-          valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all .build/test_topology_lookup
-          GIN_TOPOLOGY_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_topology.py
-          valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all .build/test_protocol_parse
-          GIN_PROTOCOL_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 tests/test_protocol.py ProtocolTests.test_gated_login_order ProtocolTests.test_resume_and_fresh_preflight_each_call ProtocolTests.test_auth_failures_preserve_phase_and_clear_output
-          valgrind --quiet --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all .build/gin init -d "$PWD/.build/valgrind-root" -n azzurra -c '#grappa'
+      - name: Restore or build native WebSocket curl
+        uses: ./.github/actions/host-curl
+      - name: Build fixtures and run Valgrind
+        run: sh scripts/check-valgrind.sh
+      - name: Privileged filesystem rejection checks
+        run: sudo env TMPDIR="$PWD/.build/root-tests" sh scripts/check-privileged.sh
 
-          make CURL_CONFIG="$CURL_CONFIG" check-account-resources-valgrind
-          make CURL_CONFIG="$CURL_CONFIG" check-account-dispatch-hot-valgrind
-          make CURL_CONFIG="$CURL_CONFIG" check-account-history-one-valgrind
   gate:
     name: gate
     if: always()
-    needs: [portable, compatibility, freebsd, analysis, valgrind]
+    needs: [changes, documentation, portable, compatibility, freebsd, analysis, valgrind]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Require every prerequisite to succeed
         env:
           RESULTS: ${{ toJSON(needs) }}
-        run: |
-          python3 - <<'PY'
-          import json, os
-          results = json.loads(os.environ['RESULTS'])
-          failures = {name: value['result'] for name, value in results.items() if value['result'] != 'success'}
-          if failures:
-              raise SystemExit(f'Required CI jobs did not all succeed: {failures}')
-          print('All required platform and analysis jobs passed.')
-          PY
+        run: printf '%s' "$RESULTS" | python3 scripts/ci_policy.py gate
 
   source:
     name: source snapshot
