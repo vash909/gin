@@ -375,7 +375,7 @@ class FreshCheckGraph(unittest.TestCase):
             self.assertNotEqual(control.returncode, 0)
             self.assertFalse((work / ".build").exists())
 
-    RESOURCE_ROLES = ('.build/test_credential_identity', '.build/test_account_root_hot_fault', '.build/test_account_fs_hot_fault', '.build/test_account_sinks_hot', '.build/test_account_sinks_hot_bind', '.build/test_account_sinks_hot_status', '.build/test_account_output_hot')
+    RESOURCE_ROLES = ('.build/test_checkpoint_admission', '.build/test_window_open_cleanup', '.build/test_credential_identity', '.build/test_account_root_hot_fault', '.build/test_account_fs_hot_fault', '.build/test_account_sinks_hot', '.build/test_account_sinks_hot_bind', '.build/test_account_sinks_hot_status', '.build/test_account_output_hot')
 
     def test_resources_graph_exact_once(self):
         scratch = graph_scratch()
@@ -406,6 +406,9 @@ class FreshCheckGraph(unittest.TestCase):
                     self.assertEqual(len(linked), len(set(linked)), "resource duplicate TU: " + role)
                     expected = [[role]] if role != ".build/test_account_sinks_hot" else [
                         ["HOT_FAULT=" + mode, role] for mode in ("", "missing", "mismatch", "symlink", "postpair", "taint")]
+                    if role == ".build/test_account_output_hot":
+                        expected += [[role, arg] for arg in (
+                            "--fault=1", "--fault=2", "--fault=3", "--fault=4", "--fault=5", "--capacity")]
                     calls = [(i,w) for i,w in lines if role in w and "-o" not in w]
                     self.assertEqual(len(calls), len(expected), "resource scenarios exactly once: " + role)
                     for (i,w), want in zip(calls, expected):

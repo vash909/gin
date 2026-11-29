@@ -19,7 +19,7 @@ ACCOUNT_COMPONENT_TARGETS += .build/test_account_registry
 ACCOUNT_COMPONENT_TARGETS += .build/test_connect_hot .build/test_connect_hot_fault .build/connect_hot_wss_driver
 ACCOUNT_COMPONENT_TARGETS += .build/test_account_dispatch_hot .build/account_dispatch_hot_wss_driver
 ACCOUNT_COMPONENT_TARGETS += .build/test_account_receive_hot .build/account_receive_hot_wss_driver
-ACCOUNT_RESOURCE_TARGETS = .build/test_credential_identity .build/test_account_root_hot_fault .build/test_account_fs_hot_fault .build/test_account_sinks_hot .build/test_account_sinks_hot_bind .build/test_account_sinks_hot_status .build/test_account_output_hot
+ACCOUNT_RESOURCE_TARGETS = .build/test_checkpoint_admission .build/test_window_open_cleanup .build/test_credential_identity .build/test_account_root_hot_fault .build/test_account_fs_hot_fault .build/test_account_sinks_hot .build/test_account_sinks_hot_bind .build/test_account_sinks_hot_status .build/test_account_output_hot
 ACCOUNT_RESOURCE_TARGETS += .build/test_account_output_hot_status .build/test_account_output_hot_status_plain
 ACCOUNT_COMPONENT_TARGETS += $(ACCOUNT_RESOURCE_TARGETS)
 RESOURCE_SNAPSHOT_FLAGS =
@@ -235,6 +235,8 @@ check-account-dispatch-inventory: .build/account_dispatch_driver
 
 check-account-components: $(ACCOUNT_COMPONENT_TARGETS)
 	GIN_HISTORY_ONE_DRIVER=$${PWD}/.build/account_history_one_wss_driver GIN_HISTORY_ONE_ROOT=$${PWD}/.build/history-one-root-$$$$ GIN_HISTORY_ONE_RECEIPT=$${PWD}/.build/history-one-root-$$$$/receipt.json $(PYTHON) -m unittest discover -s tests -p test_account_history_one_wss.py -v
+	.build/test_checkpoint_admission
+	.build/test_window_open_cleanup
 	.build/test_credential_identity
 	.build/test_account_root_hot_fault
 	.build/test_account_fs_hot_fault
@@ -247,6 +249,12 @@ check-account-components: $(ACCOUNT_COMPONENT_TARGETS)
 	.build/test_account_sinks_hot_bind
 	.build/test_account_sinks_hot_status
 	.build/test_account_output_hot
+	.build/test_account_output_hot --fault=1
+	.build/test_account_output_hot --fault=2
+	.build/test_account_output_hot --fault=3
+	.build/test_account_output_hot --fault=4
+	.build/test_account_output_hot --fault=5
+	.build/test_account_output_hot --capacity
 	.build/test_account_output_hot_status
 	.build/test_account_output_hot_status_plain
 	.build/test_account_dispatch_hot
@@ -437,7 +445,9 @@ CHECK_TARGETS = all $(ACCOUNT_COMPONENT_TARGETS) .build/test_checkpoint_fault .b
 
 check-build: $(CHECK_TARGETS)
 
-check-unit: .build/test_credential_identity .build/test_account_root_hot_fault .build/test_account_fs_hot_fault .build/test_account_sinks_hot .build/test_account_sinks_hot_bind .build/test_account_sinks_hot_status .build/test_account_output_hot .build/test_account_output_hot_status .build/test_account_output_hot_status_plain .build/test_account_registry .build/test_account_dispatch_hot .build/test_account_receive_hot .build/test_status_projection .build/test_status_projection_fidelity .build/test_status_render .build/test_connect_replan .build/test_account_sinks .build/test_account_sinks_fault .build/test_account_naming .build/test_account_plan .build/test_account_plan_fault .build/test_account_live_queue .build/test_account_root .build/test_account_root_fault .build/test_account_checkpoint .build/test_account_network_checkpoint .build/test_account_receive_control .build/test_authority_json_config .build/test_authority_json_identity .build/test_authority_json_store .build/test_authority_json_connect .build/test_session_operation .build/test_session_topology_fidelity .build/test_session_live_queue .build/test_session_live_queue_owned .build/test_live_json_fidelity .build/test_session_clock .build/test_checkpoint .build/test_checkpoint_fault .build/test_history_page .build/test_history_owned .build/test_history_live .build/test_history_recovery .build/test_history_path .build/test_history_evidence .build/test_render_plain .build/test_liveness_backoff .build/test_connect_liveness .build/test_command .build/test_control .build/test_connect_query .build/test_send .build/test_send_payload .build/test_send_reply .build/test_render .build/test_render_escape .build/test_render_time .build/test_render_output .build/test_connect .build/test_connect_protocols .build/test_connect_topic .build/test_phoenix .build/test_phoenix_stream .build/test_phoenix_collect .build/test_phoenix_refs .build/test_topology .build/test_topology_lookup .build/test_protocol_parse .build/test_auth_bounds .build/test_credential .build/test_http_request .build/test_http_control .build/test_http_bounds .build/test_naming .build/test_input .build/test_session_config .build/test_session_owner .build/test_session_owner_whitebox .build/test_connect_drain .build/test_connect_hot .build/test_connect_hot_fault
+check-unit: .build/test_checkpoint_admission .build/test_window_open_cleanup .build/test_credential_identity .build/test_account_root_hot_fault .build/test_account_fs_hot_fault .build/test_account_sinks_hot .build/test_account_sinks_hot_bind .build/test_account_sinks_hot_status .build/test_account_output_hot .build/test_account_output_hot_status .build/test_account_output_hot_status_plain .build/test_account_registry .build/test_account_dispatch_hot .build/test_account_receive_hot .build/test_status_projection .build/test_status_projection_fidelity .build/test_status_render .build/test_connect_replan .build/test_account_sinks .build/test_account_sinks_fault .build/test_account_naming .build/test_account_plan .build/test_account_plan_fault .build/test_account_live_queue .build/test_account_root .build/test_account_root_fault .build/test_account_checkpoint .build/test_account_network_checkpoint .build/test_account_receive_control .build/test_authority_json_config .build/test_authority_json_identity .build/test_authority_json_store .build/test_authority_json_connect .build/test_session_operation .build/test_session_topology_fidelity .build/test_session_live_queue .build/test_session_live_queue_owned .build/test_live_json_fidelity .build/test_session_clock .build/test_checkpoint .build/test_checkpoint_fault .build/test_history_page .build/test_history_owned .build/test_history_live .build/test_history_recovery .build/test_history_path .build/test_history_evidence .build/test_render_plain .build/test_liveness_backoff .build/test_connect_liveness .build/test_command .build/test_control .build/test_connect_query .build/test_send .build/test_send_payload .build/test_send_reply .build/test_render .build/test_render_escape .build/test_render_time .build/test_render_output .build/test_connect .build/test_connect_protocols .build/test_connect_topic .build/test_phoenix .build/test_phoenix_stream .build/test_phoenix_collect .build/test_phoenix_refs .build/test_topology .build/test_topology_lookup .build/test_protocol_parse .build/test_auth_bounds .build/test_credential .build/test_http_request .build/test_http_control .build/test_http_bounds .build/test_naming .build/test_input .build/test_session_config .build/test_session_owner .build/test_session_owner_whitebox .build/test_connect_drain .build/test_connect_hot .build/test_connect_hot_fault
+	.build/test_checkpoint_admission
+	.build/test_window_open_cleanup
 	.build/test_credential_identity
 	.build/test_account_root_hot_fault
 	.build/test_account_fs_hot_fault
@@ -450,6 +460,12 @@ check-unit: .build/test_credential_identity .build/test_account_root_hot_fault .
 	.build/test_account_sinks_hot_bind
 	.build/test_account_sinks_hot_status
 	.build/test_account_output_hot
+	.build/test_account_output_hot --fault=1
+	.build/test_account_output_hot --fault=2
+	.build/test_account_output_hot --fault=3
+	.build/test_account_output_hot --fault=4
+	.build/test_account_output_hot --fault=5
+	.build/test_account_output_hot --capacity
 	.build/test_account_output_hot_status
 	.build/test_account_output_hot_status_plain
 	.build/test_account_registry
@@ -539,6 +555,8 @@ check-unit: .build/test_credential_identity .build/test_account_root_hot_fault .
 check: $(CHECK_TARGETS)
 	$(PYTHON) tests/test_ci_policy.py
 	GIN_HISTORY_ONE_DRIVER=$${PWD}/.build/account_history_one_wss_driver GIN_HISTORY_ONE_ROOT=$${PWD}/.build/history-one-root-$$$$ GIN_HISTORY_ONE_RECEIPT=$${PWD}/.build/history-one-root-$$$$/receipt.json $(PYTHON) -m unittest discover -s tests -p test_account_history_one_wss.py -v
+	.build/test_checkpoint_admission
+	.build/test_window_open_cleanup
 	.build/test_credential_identity
 	.build/test_account_root_hot_fault
 	.build/test_account_fs_hot_fault
@@ -551,6 +569,12 @@ check: $(CHECK_TARGETS)
 	.build/test_account_sinks_hot_bind
 	.build/test_account_sinks_hot_status
 	.build/test_account_output_hot
+	.build/test_account_output_hot --fault=1
+	.build/test_account_output_hot --fault=2
+	.build/test_account_output_hot --fault=3
+	.build/test_account_output_hot --fault=4
+	.build/test_account_output_hot --fault=5
+	.build/test_account_output_hot --capacity
 	.build/test_account_output_hot_status
 	.build/test_account_output_hot_status_plain
 	.build/test_account_registry
@@ -1213,6 +1237,8 @@ ACCOUNT_HOT_OUTPUT_SUPPORT = src/phoenix.c $(ACCOUNT_SINKS_SUPPORT) src/account_
 	$(CC) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L $(CFLAGS) -std=c99 -pedantic -Wall -Wextra -Werror -Iinclude -Isrc $(CURL_CFLAGS) $(JANSSON_CFLAGS) $(LDFLAGS) $(RESOURCE_SNAPSHOT_FLAGS) -o $@ tests/test_account_output_hot.c $(ACCOUNT_HOT_OUTPUT_SUPPORT) $(CURL_LIBS) $(JANSSON_LIBS) $(LDLIBS)
 
 check-account-resources: $(ACCOUNT_RESOURCE_TARGETS)
+	.build/test_checkpoint_admission
+	.build/test_window_open_cleanup
 	.build/test_credential_identity
 	.build/test_account_root_hot_fault
 	.build/test_account_fs_hot_fault
@@ -1225,6 +1251,12 @@ check-account-resources: $(ACCOUNT_RESOURCE_TARGETS)
 	.build/test_account_sinks_hot_bind
 	.build/test_account_sinks_hot_status
 	.build/test_account_output_hot
+	.build/test_account_output_hot --fault=1
+	.build/test_account_output_hot --fault=2
+	.build/test_account_output_hot --fault=3
+	.build/test_account_output_hot --fault=4
+	.build/test_account_output_hot --fault=5
+	.build/test_account_output_hot --capacity
 	.build/test_account_output_hot_status
 	.build/test_account_output_hot_status_plain
 
@@ -1239,6 +1271,8 @@ check-account-resources: $(ACCOUNT_RESOURCE_TARGETS)
 	$(CC) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L $(CFLAGS) -std=c99 -pedantic -Wall -Wextra -Werror -Iinclude -Isrc $(CURL_CFLAGS) $(JANSSON_CFLAGS) $(LDFLAGS) -DGIN_OUTPUT_SNAPSHOT_VG -o $@ tests/test_account_output_hot.c $(ACCOUNT_HOT_OUTPUT_SUPPORT) $(CURL_LIBS) $(JANSSON_LIBS) $(LDLIBS)
 
 check-account-resources-valgrind: $(ACCOUNT_RESOURCE_TARGETS) .build/test_account_sinks_hot_status_vg .build/test_account_output_hot_vg .build/test_account_output_hot_status_vg
+	valgrind --quiet --trace-children=yes --error-exitcode=99 --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all .build/test_checkpoint_admission
+	valgrind --quiet --trace-children=yes --error-exitcode=99 --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all .build/test_window_open_cleanup
 	valgrind --quiet --trace-children=yes --error-exitcode=99 --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all .build/test_credential_identity
 	valgrind --quiet --trace-children=yes --error-exitcode=99 --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all .build/test_account_root_hot_fault
 	valgrind --quiet --trace-children=yes --error-exitcode=99 --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all .build/test_account_fs_hot_fault
@@ -1251,6 +1285,7 @@ check-account-resources-valgrind: $(ACCOUNT_RESOURCE_TARGETS) .build/test_accoun
 	valgrind --quiet --trace-children=yes --error-exitcode=99 --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all .build/test_account_sinks_hot_bind
 	valgrind --quiet --trace-children=yes --error-exitcode=99 --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all .build/test_account_sinks_hot_status_vg
 	valgrind --quiet --trace-children=yes --error-exitcode=99 --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all .build/test_account_output_hot_vg
+	for argument in --fault=1 --fault=2 --fault=3 --fault=4 --fault=5 --capacity; do valgrind --quiet --trace-children=yes --error-exitcode=99 --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all .build/test_account_output_hot_vg "$$argument" || exit $$?; done
 	valgrind --trace-children=yes --error-exitcode=99 --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all .build/test_account_output_hot_status_vg
 
 .build/account_cli_control_driver: include/gin_auth.h include/gin_command.h include/gin_config.h include/gin_connect.h include/gin_control.h include/gin_credential.h include/gin_fs.h include/gin_history.h include/gin_http.h include/gin_input.h include/gin_liveness.h include/gin_naming.h include/gin_phoenix.h include/gin_protocol.h include/gin_render.h include/gin_send.h include/gin_session.h include/gin_topology.h src/account_cli.c src/account_cli.h src/account_discovery.c src/account_discovery.h src/account_dispatch.c src/account_dispatch.h src/account_fs.c src/account_fs.h src/account_history_bootstrap.c src/account_history_bootstrap.h src/account_naming.c src/account_naming.h src/account_output.c src/account_output.h src/account_output_hot.h src/account_owner.c src/account_owner.h src/account_plan.c src/account_plan.h src/account_receive.c src/account_receive.h src/account_receive_hot.h src/account_registry.c src/account_registry.h src/account_root.c src/account_root.h src/account_sinks.c src/account_sinks.h src/account_sinks_hot.h src/auth.c src/checkpoint.c src/checkpoint.h src/command.c src/connect.c src/connect_control.h src/connect_hot.h src/connect_protocols.c src/connect_topic.c src/connect_values.h src/control.c src/credential.c src/credential_identity.h src/fs.c src/fs_private.h src/history_evidence.c src/history_evidence.h src/history_fetch.c src/history_page.c src/history_path.c src/history_recovery.c src/history_render.c src/history_values.h src/http.c src/http_control.h src/input.c src/interactive_login.h src/json_evidence.h src/liveness_backoff.c src/liveness_values.h src/naming.c src/phoenix.c src/phoenix_refs.c src/phoenix_stream.c src/protocol.c src/protocol_parse.c src/render.c src/render_escape.c src/render_time.c src/render_values.h src/send.c src/send_payload.c src/send_reply.c src/send_values.h src/session_live_projection.c src/session_live_projection.h src/session_live_queue.c src/session_live_queue.h src/terminal_password.c src/terminal_password.h src/topology.c src/topology_fetch.c src/topology_internal.h src/topology_lookup.c tests/account_cli_control_driver.c
@@ -1534,3 +1569,12 @@ check-account-history-one: .build/account_history_one_wss_driver
 .PHONY: check-account-history-one-valgrind
 check-account-history-one-valgrind: .build/account_history_one_wss_driver
 	GIN_HISTORY_ONE_SETUP_PROFILE=instrumented-positive GIN_HISTORY_ONE_PREFIX="valgrind --trace-children=yes --error-exitcode=99 --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all --log-file=.build/history-one-valgrind-$$$$.%p.log" GIN_HISTORY_ONE_DRIVER=$${PWD}/.build/account_history_one_wss_driver GIN_HISTORY_ONE_ROOT=$${PWD}/.build/history-one-root-$$$$ GIN_HISTORY_ONE_RECEIPT=$${PWD}/.build/history-one-root-$$$$/receipt.json $(PYTHON) -m unittest discover -s tests -p test_account_history_one_wss.py -v
+
+
+.build/test_checkpoint_admission: include/gin_phoenix.h src/connect_values.h src/json_evidence.h tests/test_checkpoint_admission.c src/checkpoint.c src/checkpoint.h src/fs.c $(FS_HEADERS) $(HISTORY_PURE_SOURCES) $(HISTORY_PAGE_SUPPORT) $(HISTORY_HEADERS) $(RENDER_SOURCES) src/render_values.h
+	mkdir -p .build
+	$(CC) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L $(CFLAGS) -std=c99 -pedantic -Wall -Wextra -Werror -Iinclude -Isrc $(CURL_CFLAGS) $(JANSSON_CFLAGS) $(LDFLAGS) -o $@ tests/test_checkpoint_admission.c src/fs.c $(HISTORY_PURE_SOURCES) $(HISTORY_PAGE_SUPPORT) $(RENDER_SOURCES) $(CURL_LIBS) $(JANSSON_LIBS) $(LDLIBS)
+
+.build/test_window_open_cleanup: tests/test_window_open_cleanup.c src/fs.c src/naming.c $(FS_HEADERS)
+	mkdir -p .build
+	$(CC) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L $(CFLAGS) -std=c99 -pedantic -Wall -Wextra -Werror -Iinclude -Isrc $(LDFLAGS) -o $@ tests/test_window_open_cleanup.c src/naming.c $(LDLIBS)

@@ -345,3 +345,7 @@ integers, booleans and null; unused real metadata is type-checked only, not a
 claim of exact floating-point value preservation or arbitrary dependency memory
 safety. The shared local `--full` and CI strict Valgrind inventory includes these tests. No receipt from
 an earlier decoder build qualifies a changed linked decoder or current-head CI.
+
+The [18.4.1 resource-admission evidence](RESOURCE_ADMISSION.md) maps incremental
+filesystem/checkpoint/output fault cases and the real capacity boundary to their
+registered tests, including explicit quarantine and legacy cleanup limits.

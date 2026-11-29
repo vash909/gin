@@ -43,7 +43,7 @@ delivery evidence is a separate gate, not implied by the PR result.
 
 These foundations are not the complete dynamic account owner/FIFO workflow.
 The remaining units below build on the merged APIs rather than reimplementing
-them. All new acceptance units are **open** until their own evidence lands;
+them. Acceptance units remain **open** until their own evidence lands;
 merging #31 does not declare milestone 18.4, interoperability or the beta done.
 Keep historical failed runs, unresolved causes and missing evidence explicit.
 
@@ -163,6 +163,9 @@ Keep historical failed runs, unresolved causes and missing evidence explicit.
         any unavoidable quarantine/retention instead of claiming reclamation.
         Acceptance: old descriptors, bytes, anchors and the held root lease
         survive failed admission; no recreate-all, repair, truncation or replay.
+        The component fixes, registered fault/capacity tests and explicit legacy
+        limits are mapped in [resource-admission evidence](docs/RESOURCE_ADMISSION.md);
+        current-revision required PR CI remains the qualification gate.
 
       - **18.4.2 — Finish focused history and its LIVE handoff.** Retain the
         merged quiet `after=0`, old-LIVE-during-held-HTTP and typed pre-drop

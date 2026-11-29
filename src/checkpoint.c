@@ -123,7 +123,7 @@ static enum gin_checkpoint_code decode(struct gin_checkpoint *h,
     h->anchor=(int64_t)anchor;h->unknown_before=(int)unknown;
     return GIN_CHECKPOINT_OK;
 }
-static enum gin_checkpoint_code load(struct gin_checkpoint *h, const struct stat *lock)
+static enum gin_checkpoint_code load(struct gin_checkpoint *h, const struct stat *lock, int *cleanup)
 {
     unsigned char data[GIN_CHECKPOINT_BYTES_MAX+1];
     struct stat opened,after,output_after;
@@ -136,8 +136,11 @@ static enum gin_checkpoint_code load(struct gin_checkpoint *h, const struct stat
         return GIN_CHECKPOINT_MALFORMED;
     fd=openat(h->window,GIN_CHECKPOINT_FILENAME,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
     if (fd<0) return fs_error();
-    if (fstat(fd,&opened)==-1 ||
-        fstatat(h->window,GIN_CHECKPOINT_FILENAME,&after,AT_SYMLINK_NOFOLLOW)==-1) {
+    /* Closing any alias of the lock inode drops all this process's locks.
+     * Without an initial identity proof, retain rather than guess/retry. */
+    if (fstat(fd,&opened)==-1) { *cleanup=1; return GIN_CHECKPOINT_IO; }
+    if (same(&opened,lock)) { *cleanup=1; return GIN_CHECKPOINT_UNSAFE; }
+    if (fstatat(h->window,GIN_CHECKPOINT_FILENAME,&after,AT_SYMLINK_NOFOLLOW)==-1) {
         code=fs_error();goto done;
     }
     if (!private_file(&opened) || !private_file(&after) || same(&opened,lock) ||
@@ -168,13 +171,13 @@ static enum gin_checkpoint_code load(struct gin_checkpoint *h, const struct stat
     }
     if (used==sizeof(data)) code=GIN_CHECKPOINT_MALFORMED;
 done:
-    if (close(fd)==-1 && code==GIN_CHECKPOINT_OK) code=GIN_CHECKPOINT_IO;
+    if (close(fd)==-1) { *cleanup=1; if(code==GIN_CHECKPOINT_OK) code=GIN_CHECKPOINT_IO; }
     memset(data,0,sizeof(data));return code;
 }
 static enum gin_checkpoint_code checkpoint_open(const struct gin_root *root,
     const struct gin_history_scope *scope, int output,
     struct gin_checkpoint **out, struct gin_checkpoint_progress *progress,
-    gin_fs_name_prepare_fn prepare, int network_storage)
+    gin_fs_name_prepare_fn prepare, int network_storage, int *cleanup)
 {
     struct gin_checkpoint *h;struct stat lock;struct gin_name name;
     struct bytes key;enum gin_checkpoint_code code;
@@ -194,39 +197,51 @@ static enum gin_checkpoint_code checkpoint_open(const struct gin_root *root,
     h->key_size=sizeof(h->key)-key.left;
     if (h->key_size>GIN_CHECKPOINT_BYTES_MAX-56u) { code=GIN_CHECKPOINT_INVALID;goto fail; }
     code=held_root(root,&lock);if (code!=GIN_CHECKPOINT_OK) goto fail;
-    h->window=network_storage ? gin_root_network_open(root,scope->network_slug) :
-        prepare ? gin_root_window_open_named(root,scope->network_slug,scope->target,
-        scope->chantypes,prepare) :
+    if (prepare && !network_storage) {
+        struct gin_fs_open_result opened = gin_root_window_open_checked_named(root,
+            scope->network_slug,scope->target,scope->chantypes,prepare);
+        h->window=opened.fd; *cleanup |= opened.cleanup_failed;
+        if(opened.error) errno=opened.error;
+    } else h->window=network_storage ? gin_root_network_open(root,scope->network_slug) :
         gin_root_window_open(root,scope->network_slug,scope->target,scope->chantypes);
     if (h->window<0) { code=fs_error();goto fail; }
     code=output_guard(h,&lock,&h->output_stat);if (code!=GIN_CHECKPOINT_OK) goto fail;
-    code=load(h,&lock);
+    code=load(h,&lock,cleanup);
     if (code!=GIN_CHECKPOINT_OK && code!=GIN_CHECKPOINT_UNKNOWN) goto fail;
     progress->anchor=h->anchor;progress->unknown_before=h->unknown_before;*out=h;
     return code;
 fail:
-    if (h->window>=0) (void)close(h->window);
+    if (h->window>=0 && close(h->window)<0) *cleanup=1;
     memset(h,0,sizeof(*h));free(h);return code;
 }
 enum gin_checkpoint_code gin_checkpoint_open(const struct gin_root *root,
     const struct gin_history_scope *scope, int output,
     struct gin_checkpoint **out, struct gin_checkpoint_progress *progress)
 {
-    return checkpoint_open(root,scope,output,out,progress,NULL,0);
+    int cleanup=0; return checkpoint_open(root,scope,output,out,progress,NULL,0,&cleanup);
 }
 enum gin_checkpoint_code gin_checkpoint_open_named(const struct gin_root *root,
     const struct gin_history_scope *scope, int output,
     struct gin_checkpoint **out, struct gin_checkpoint_progress *progress,
     gin_fs_name_prepare_fn prepare)
 {
+    int cleanup=0;
     if (!prepare) return GIN_CHECKPOINT_INVALID;
-    return checkpoint_open(root,scope,output,out,progress,prepare,0);
+    return checkpoint_open(root,scope,output,out,progress,prepare,0,&cleanup);
 }
 enum gin_checkpoint_code gin_checkpoint_open_network(const struct gin_root *root,
     const struct gin_history_scope *scope, int output,
     struct gin_checkpoint **out, struct gin_checkpoint_progress *progress)
 {
-    return checkpoint_open(root,scope,output,out,progress,NULL,1);
+    int cleanup=0; return checkpoint_open(root,scope,output,out,progress,NULL,1,&cleanup);
+}
+struct gin_checkpoint_open_result gin_checkpoint_open_named_checked(const struct gin_root *root,
+    const struct gin_history_scope *scope, int output, struct gin_checkpoint **out,
+    struct gin_checkpoint_progress *progress, gin_fs_name_prepare_fn prepare)
+{
+    struct gin_checkpoint_open_result r={GIN_CHECKPOINT_INVALID,0};
+    if (prepare) r.code=checkpoint_open(root,scope,output,out,progress,prepare,0,&r.cleanup_failed);
+    return r;
 }
 static int encode(struct gin_checkpoint *h, int64_t anchor, const struct stat *output,
                    unsigned char *data, size_t *size)
@@ -284,7 +299,7 @@ struct gin_checkpoint_write_result gin_checkpoint_commit(struct gin_checkpoint *
     }
     if (fstatat(h->window,temp,&after,AT_SYMLINK_NOFOLLOW)==-1) goto done;
     if (!private_file(&after) || !same(&created,&after)) { result.code=GIN_CHECKPOINT_UNSAFE;goto done; }
-    if (close(fd)==-1) { fd=-1;goto done; }fd=-1;
+    if (close(fd)==-1) { result.cleanup_failed=1;fd=-1;goto done; }fd=-1;
     result.code=held_root(h->root,&lock);if (result.code!=GIN_CHECKPOINT_OK) goto done;
     result.code=unchanged(h,&lock);if (result.code!=GIN_CHECKPOINT_OK) goto done;
     result.code=output_guard(h,&lock,&after);if (result.code!=GIN_CHECKPOINT_OK) goto done;
@@ -297,7 +312,7 @@ struct gin_checkpoint_write_result gin_checkpoint_commit(struct gin_checkpoint *
     if (fsync(h->window)==-1) goto done;
     result.code=GIN_CHECKPOINT_OK;
 done:
-    if (fd>=0 && close(fd)==-1 && result.code==GIN_CHECKPOINT_OK) result.code=GIN_CHECKPOINT_IO;
+    if (fd>=0 && close(fd)==-1) { result.cleanup_failed=1; if(result.code==GIN_CHECKPOINT_OK) result.code=GIN_CHECKPOINT_IO; }
     if (own && clean_owned(h->window,temp,&created,identified)==-1) result.cleanup_failed=1;
     if (result.code!=GIN_CHECKPOINT_OK && result.code!=GIN_CHECKPOINT_INVALID) h->failed=1;
     memset(data,0,sizeof(data));return result;
