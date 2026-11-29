@@ -59,14 +59,31 @@ Install optional analysis tools through the host package manager.
 ```sh
 make
 make check
-CURL_CONFIG_MUSL="$GIN_MUSL_PREFIX/bin/curl-config" sh scripts/check.sh
+sh scripts/check.sh
+# Optional complete Linux matrix:
+CURL_CONFIG_MUSL="$GIN_MUSL_PREFIX/bin/curl-config" sh scripts/check.sh --full
 ```
 
-The full local gate runs documentation checks, ShellCheck, cppcheck, GCC,
-Clang, musl, BSD make, ASan/UBSan, staged install/uninstall and a Valgrind
-filesystem smoke test plus real foreground-runtime Valgrind tests. It is
-sequential and bounded by the caller; it uses
-`.build/`, does not contact Grappa and does not send any messages.
+The default local gate runs documentation/integrity checks, CI policy regressions,
+one native `make check` and the staged-install fixture. It does not require the
+optional Clang, musl or analysis toolchains. Clean first when changing compiler
+or flags: Make does not track command-line compiler options in existing outputs.
+
+`--full` adds ShellCheck/cppcheck, complete GCC/Clang, genuine musl and sanitizer
+suites, BSD make build/graph/install checks, NDEBUG C units and shared Valgrind
+coverage. `scripts/check-valgrind.sh` is the common local/CI inventory; it builds
+drivers through `make check-build` without rerunning ordinary integration tests.
+The explicit privileged fixture script is CI-only and is never invoked by the
+default local gate. All checks use synthetic loopback services, never Grappa.
+Build outputs live in `.build/`; `make clean` removes that whole directory, so
+keep dependency SDKs and long-lived logs under a separate configured TMPDIR.
+
+Make targets have distinct roles:
+
+- `make check`: the complete ordinary C/Python behavior suite.
+- `make check-build`: compile the complete suite's binaries without running tests.
+- `make check-unit`: run the ordinary in-process C unit/fault cases, including
+  argument modes; used for the NDEBUG lane without TLS/PTY integration fixtures.
 
 Individual portable checks:
 
@@ -74,7 +91,9 @@ Individual portable checks:
 make clean
 make CC=clang check
 make clean
-bmake CC=cc check
+bmake CC=cc check-build
+python3 tests/test_make_dependencies.py bmake
+python3 tests/test_install.py bmake
 make clean
 make CC=musl-gcc CURL_CONFIG="$GIN_MUSL_PREFIX/bin/curl-config" \
   JANSSON_CFLAGS="-I$GIN_MUSL_PREFIX/include" \
@@ -101,8 +120,9 @@ Makefile prerequisites include the implementation files, without compiling an
 included source twice. Isolated Jansson allocator injection is test-only and
 restores the allocator after freeing every DOM. Some internal library allocation
 failures may be classified as malformed JSON; no perfect OOM classification is
-claimed. All four units also run under Valgrind in CI and `scripts/check.sh`;
-normal platform, musl, NDEBUG and sanitizer `make check` lanes include them.
+claimed. All four units also run under the shared Valgrind script in CI and
+the local `--full` profile; complete platform/musl/sanitizer suites and NDEBUG
+units include them.
 Fixtures need no server and do not qualify a real WebSocket connection.
 
 ## Native history testing
@@ -157,10 +177,10 @@ never link that unit with a second `src/topology.c`. The lookup facade unit link
 only lookup plus naming, not real parser accessors. Production has no allocation
 fault flags or replacement global Jansson allocator.
 
-`scripts/check.sh` runs these through the existing GCC, Clang, genuine static
-musl, BSD make and sanitizer lanes, adds an explicit `-DNDEBUG` lane, and runs
-pure/lookup/fetch tests under Valgrind. `GIN_TOPOLOGY_DRIVER` selects a private
-fetch driver; `GIN_TOPOLOGY_PREFIX` instruments fixture requests. None of this
+`scripts/check.sh --full` runs these through GCC, Clang, genuine static musl
+and sanitizer suites, adds NDEBUG units and BSD make build/graph/install checks,
+and runs pure/lookup/fetch tests through the shared Valgrind script.
+`GIN_TOPOLOGY_DRIVER` selects a private fetch driver; `GIN_TOPOLOGY_PREFIX` instruments fixture requests. None of this
 qualifies a live Grappa deployment. Linux, FreeBSD CI remain required.
 
 ## Install without root for inspection
@@ -181,7 +201,9 @@ The [CLI contract](CLI.md) covers implemented `init`, read-only `check` and
 explicit bounded `-f` parsing. `tests/test_cli.py` exercises these through the
 same `make check` path used by compiler, sanitizer and platform CI gates.
 `tests/test_naming.c` is compiled and run by **every** `make check` compiler,
-sanitizer, BSD make and platform CI path. It tests canonical round trips,
+sanitizer and platform suite. BSD make builds the same binaries and verifies
+the dependency graph and installation without repeating runtime integration.
+The codec tests cover canonical round trips,
 malformed/alias decoding, ASCII/Unicode distinctions, output capacities and
 raw/expanded boundaries. UTF-8 boundary cases measure bytes and expansion.
 Black-box tests cover CHANTYPES/config precedence, case-disjoint network paths,
@@ -229,10 +251,27 @@ CI runs:
 
 - Linux GCC/Clang builds/tests and staged install/uninstall.
 - FreeBSD base compiler/make tests in a pinned VM action.
-- musl and BSD make compatibility tests.
+- Complete musl tests, BSD make build/graph/install checks and NDEBUG C units.
 - ShellCheck, cppcheck, documentation checks, Valgrind and ASan/UBSan on Linux.
-- A fail-closed aggregate `gate`; a failed/skipped/cancelled prerequisite fails
-  the gate rather than allowing a partial matrix through.
+- A fail-closed aggregate `gate`. Runtime changes require every platform and
+  analysis job to succeed; failures, cancellation and unexpected skips fail it.
+
+PRs changing only the explicit documentation allowlist (root project guides,
+`docs/` Markdown and upstream manifests/licenses/checksums, `man/gin.1` and
+`LICENSE`) run document links, snapshot checksums and CI selection/gate tests.
+Unknown paths, mixed changes, scripts, tests, Makefile and workflow/action changes
+always select the runtime matrix. Empty diffs conservatively select it too.
+The gate requires successful classification and documentation checks and accepts
+runtime skips only for that explicitly classified documentation profile. Pushes
+to main and manual dispatches always run the runtime matrix.
+
+Native Linux curl SDKs and the separate musl SDK are cached by pinned build
+recipe, OS/architecture and installed compiler/development-package versions.
+There are no fallback cache keys or caches of application test results. Cache
+misses run the existing checksum-verified recipes; FreeBSD keeps its native SDK
+build. GCC and Clang both retain their complete ordinary suites, as do musl,
+FreeBSD and ASan/UBSan. Valgrind retains its fixture coverage and strict failure
+policy, using the shared script plus explicit privileged filesystem checks.
 
 Workflow permissions default to read-only; third-party actions are pinned to
 full commit SHAs. Fork PR code has no deployment credentials. Passing main
@@ -282,7 +321,7 @@ FIFO/WSS query matrix. `GIN_CONTROL_PREFIX` and `GIN_QUERY_PREFIX` select
 instrumentation wrappers; their corresponding `_DRIVER` variables select private
 driver executables. Query fixtures widen only instrumented setup/normal-reply
 budgets, retaining the separate short silent-deadline case and exact wire/order
-assertions. The local check script and CI include these under Valgrind; CI also
+assertions. The local `--full` profile and CI include these under Valgrind; CI also
 runs the local root-rejection case in its existing isolated privileged lane.
 See [CONTROL.md](CONTROL.md). `gin run` still cannot execute these commands.
 
@@ -304,5 +343,5 @@ original authoritative values; rejection must not publish output. The shared
 evidence checker is allocation-free, bounds depth and checks structure, strings,
 integers, booleans and null; unused real metadata is type-checked only, not a
 claim of exact floating-point value preservation or arbitrary dependency memory
-safety. Local and CI strict Valgrind tails include these tests. No receipt from
+safety. The shared local `--full` and CI strict Valgrind inventory includes these tests. No receipt from
 an earlier decoder build qualifies a changed linked decoder or current-head CI.

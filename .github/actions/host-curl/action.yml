@@ -1,0 +1,31 @@
+name: Native curl SDK
+description: Cache the pinned host TLS/WebSocket dependency by recipe and ABI toolchain.
+runs:
+  using: composite
+  steps:
+    - name: Fingerprint native toolchain
+      id: toolchain
+      shell: sh
+      run: |
+        compiler=$(cc --version)
+        packages=$(dpkg-query -W gcc libc6-dev libssl-dev)
+        fingerprint=$(printf '%s\n%s\n' "$compiler" "$packages" | sha256sum | cut -d ' ' -f 1)
+        echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+    - name: Restore native curl SDK
+      id: cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/gin-curl
+        key: host-curl-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('scripts/build-host-curl.sh') }}
+    - name: Build pinned SDK on cache miss
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: sh
+      env:
+        TMPDIR: ${{ runner.temp }}
+        GIN_CURL_PREFIX: ${{ runner.temp }}/gin-curl
+      run: sh scripts/build-host-curl.sh
+    - name: Select SDK
+      shell: sh
+      run: |
+        "$RUNNER_TEMP/gin-curl/bin/curl-config" --checkfor 8.23.0
+        echo "CURL_CONFIG=$RUNNER_TEMP/gin-curl/bin/curl-config" >> "$GITHUB_ENV"

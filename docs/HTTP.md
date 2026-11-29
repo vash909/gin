@@ -148,7 +148,7 @@ make clean
 make CC=musl-gcc CURL_CONFIG="$GIN_MUSL_PREFIX/bin/curl-config" \
   JANSSON_CFLAGS="-I$GIN_MUSL_PREFIX/include" \
   JANSSON_LIBS="-L$GIN_MUSL_PREFIX/lib -ljansson" LDFLAGS=-static check
-CURL_CONFIG_MUSL="$GIN_MUSL_PREFIX/bin/curl-config" sh scripts/check.sh
+CURL_CONFIG_MUSL="$GIN_MUSL_PREFIX/bin/curl-config" sh scripts/check.sh --full
 ```
 
 The full gate requires CURL_CONFIG_MUSL explicitly and fails if missing; it

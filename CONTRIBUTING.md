@@ -6,7 +6,9 @@ comments, help/errors, documentation, issues, commits and pull requests.
 1. Start from an up-to-date `main`; create a short-lived feature branch.
 2. State the behavior and acceptance criteria. Add a failing test first, then
    the smallest implementation; keep the POSIX core independent of adapters.
-3. Run `sh scripts/check.sh` locally for implementation changes. For
+3. Run `sh scripts/check.sh` (one native suite and staged installation) locally
+   for implementation changes. Use `sh scripts/check.sh --full` to reproduce the
+   Linux matrix when relevant; required CI still covers all selected profiles. For
    documentation-only changes, review links, provenance, attribution and checksums
    as applicable; no application test run is needed. Existing required CI still
    applies. A local Linux pass is not a FreeBSD pass.

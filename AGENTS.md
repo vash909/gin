@@ -23,7 +23,9 @@
   private messages or live-server writes in default tests or GitHub Actions.
 - Keep temporary builds and test trees under .build/ or the configured TMPDIR;
   do not modify unrelated services or global shell/Git configuration.
-- Run sh scripts/check.sh for implementation changes, inspect git diff --check
+- Run sh scripts/check.sh (one native suite) for implementation changes; use
+  sh scripts/check.sh --full for the Linux matrix when relevant. CI remains
+  responsible for required platform/instrumentation profiles. Inspect git diff --check
   and obtain independent review before pushing. For documentation-only changes,
   review links, provenance, attribution and checksums as applicable; do not add
   or run application tests solely for documentation. Existing required PR CI
