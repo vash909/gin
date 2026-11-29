@@ -28,7 +28,22 @@ struct gin_account_history_one_input {
  enum gin_render_encryption encryption;
  struct gin_http_control *stop;
 };
+/* Exact borrowed resource identity of one successful episode. These pointers
+ * remain live until handoff teardown; metadata alone is not authentication. */
+struct gin_account_history_one_binding {
+ const struct gin_root *root;
+ const struct gin_account_sinks *sinks;
+ const struct gin_account_plan *plan;
+ struct gin_account_receive *receiver;
+ struct gin_account_dispatch *dispatcher;
+ struct gin_account_output *output;
+ const struct gin_account_registry *registry;
+ size_t window_index;
+};
 struct gin_account_history_one_result {
+ uint64_t generation; /* Exact successful episode; zero on incomplete/failure. */
+ uint64_t checked_ms;
+ struct gin_account_history_one_binding binding;
  enum gin_history_code code;
  size_t pages, appended, old_appended;
  int drained, incomplete, stopped, cleanup_failed, quarantined;
@@ -38,8 +53,9 @@ struct gin_account_history_one_result {
  struct gin_history_recovery *retained; /* success only: caller owns immutable attempt view */
 };
 /* Success requires code OK, drained, !incomplete and !stopped. retained must
- * remain alive until a separately specified new-scope handoff/dedup policy is
- * established; this call does not enable ordinary new-query live/FIFO routing.
+ * remain alive until freed or transferred with account_history_handoff.h.
+ * Its immutable overlap fence does not itself enable live/FIFO routing; the
+ * owner must recheck current binding/pending/stop state before input admission.
  * On failure recovery allocations are freed, borrowed owners stay open and any
  * emitted pending proposal is returned without resolution/free. Caller keeps
  * it alive until dispatcher resolution or destruction makes release safe.
@@ -48,4 +64,11 @@ struct gin_account_history_one_result {
  */
 struct gin_account_history_one_result gin_account_history_one(
  const struct gin_account_history_one_input *);
+/* Outside-callback current-binding check used by the LIVE handoff. Does not
+ * repeat HTTP/history or apply metadata. Recovery deadline no longer applies;
+ * supplied last_ms conserves monotonic observations across guard calls. Owned
+ * scope view strings remain borrowed from current registry/receiver. */
+enum gin_history_code gin_account_history_one_current(
+ const struct gin_account_history_one_input *, uint64_t *last_ms,
+ struct gin_history_scope *);
 #endif

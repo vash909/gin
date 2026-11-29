@@ -256,8 +256,41 @@ class FreshCheckGraph(unittest.TestCase):
                     i, fields = calls[0]
                     self.assert_hot_command(fields, self.history_one_expected(entry.endswith("-valgrind")),
                         shlex.split(raw[i + 1]) if i + 1 < len(raw) else None)
-                    self.assertLess(builds[0][0], i, "compile before full five-method suite")
+                    self.assertLess(builds[0][0], i, "compile before the complete unfiltered suite")
                     self.assertFalse((work / ".build").exists(), "dry graph must not execute recipes")
+
+    HISTORY_ONE_UNIT_ROLES = (".build/test_history_handoff", ".build/test_account_history_one")
+
+    def test_history_one_units_registered_and_rebuild(self):
+        for role in self.HISTORY_ONE_UNIT_ROLES:
+            with self.subTest(role=role):
+                self.assert_project_inputs_rebuild(role)
+        with tempfile.TemporaryDirectory(prefix="gin-history-units-", dir=graph_scratch()) as temporary:
+            work = Path(temporary)
+            for directory in ("src", "include", "tests"):
+                (work / directory).symlink_to(ROOT / directory, target_is_directory=True)
+            for target in ("check", "check-unit", "check-account-components", "check-history-one-units-valgrind"):
+                result = subprocess.run([MAKE, *graph_header_override(work), "-f", str(ROOT / "Makefile"),
+                    "-n", target], cwd=work, capture_output=True, text=True, timeout=15, check=True,
+                    env=dict(os.environ, GIN_MAKE_GRAPH_INSPECTION="1"))
+                raw = result.stdout.splitlines()
+                lines = [(i, shlex.split(line)) for i, line in enumerate(raw)
+                         if not re.fullmatch(r"--- [^\n]+ ---", line.strip()) and not line.startswith("echo ")]
+                for role in self.HISTORY_ONE_UNIT_ROLES:
+                    builds = [(i, words) for i, words in lines if "-o" in words and words[words.index("-o")+1] == role]
+                    calls = [(i, words) for i, words in lines if role in words and "-o" not in words]
+                    self.assertEqual(len(builds), 1, (target, role))
+                    self.assertEqual(len(calls), 1, (target, role))
+                    sources = [word for word in builds[0][1] if word.endswith(".c")]
+                    self.assertEqual(len(sources), len(set(sources)))
+                    expected = (["valgrind", "--trace-children=yes", "--error-exitcode=99", "--leak-check=full",
+                                 "--show-leak-kinds=all", "--errors-for-leak-kinds=all"] if target.endswith("valgrind") else []) + [role]
+                    i, words = calls[0]
+                    self.assert_hot_command(words, expected, shlex.split(raw[i+1]) if i+1 < len(raw) else None)
+                    self.assertLess(builds[0][0], i)
+                self.assertFalse((work / ".build").exists())
+        self.assertIn('make CURL_CONFIG="$host_curl_config" check-history-one-units-valgrind',
+                      (ROOT / "scripts/check-valgrind.sh").read_text())
 
     OUTPUT_STATUS_SELECTORS = ("PLAN", "REGISTRY", "SINKS", "CHECKPOINT")
     OUTPUT_STATUS_ROLES = tuple(".build/test_account_output_hot_status" + suffix

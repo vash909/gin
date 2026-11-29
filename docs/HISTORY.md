@@ -247,3 +247,7 @@ are not live-server interoperability or native FreeBSD evidence. The
 complete matrix and independent final-source review must qualify the final PR;
 local privileged ownership skips remain explicit and require the isolated CI
 lane. See [development](DEVELOPMENT.md) and [connection liveness](LIVENESS.md).
+
+The [focused new-query history and guarded LIVE handoff](FOCUSED_HISTORY.md)
+component defines 18.4.2 ownership, overlap classification, input-admission
+guards and failure evidence. It does not wire the dynamic account owner/FIFOs.
