@@ -121,6 +121,7 @@ make CC=musl-gcc CURL_CONFIG="$GIN_MUSL_PREFIX/bin/curl-config" \
 The pinned musl recipe additionally builds Jansson 2.15.1 from its official
 release archive, SHA-256
 `f9aa4b3ec8496fee69db94f06f3d76fd4a26b012ee9bf1e917078c2cd2841881`,
-using musl-gcc, static libraries and at most two compiler jobs. Platform CI,
-sanitizers and real-TLS Valgrind are required gates; a local Linux run is not
-FreeBSD or live Grappa qualification.
+using musl-gcc, static libraries and at most two compiler jobs. Platform and
+sanitizer CI remain required; real-TLS Valgrind is available through the local
+qualification script described in [development setup](DEVELOPMENT.md). A local
+Linux run is not FreeBSD or live Grappa qualification.

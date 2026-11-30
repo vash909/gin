@@ -1,5 +1,5 @@
 #!/bin/sh
-# Shared local/CI instrumentation; synthetic loopback fixtures only.
+# Local instrumentation; synthetic loopback fixtures only.
 set -eu
 cd "$(dirname "$0")/.."
 host_curl_config=${CURL_CONFIG:-curl-config}

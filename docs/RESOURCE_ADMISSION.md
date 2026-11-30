@@ -20,7 +20,8 @@ All ordinary native profiles and NDEBUG units register the new regressions.
 The shared resource Valgrind target registers both new units and all output
 fault/capacity modes, retaining child tracing and strict leak/error exits.
 Each loop propagates the first failing invocation. Required PR CI supplies
-current-source GCC/Clang, musl, FreeBSD, sanitizer and Valgrind evidence;
+current-source GCC/Clang, musl, FreeBSD and sanitizer evidence. Strict Valgrind
+evidence comes from the local script described in [development setup](DEVELOPMENT.md);
 a local component pass alone does not close platform qualification.
 
 ## Ownership and cleanup limits

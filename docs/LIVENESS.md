@@ -148,6 +148,6 @@ and its [reference client](https://github.com/phoenixframework/phoenix/blob/734c
 The test gate includes a pure backoff unit, private translation-unit clock/I/O
 fault tests, and actual verified local HTTPS/WSS fixtures. Private shims prove
 owner scheduling and partial-write behavior, not libcurl/TLS interoperability;
-native fixtures cover that separate transport boundary. Platform, sanitizer and
-Valgrind qualification remains required. No test uses a live server, real
-credentials or production messages.
+native fixtures cover that separate transport boundary. Platform and sanitizer
+CI remain required; Valgrind qualification runs locally. No test uses a live
+server, real credentials or production messages.

@@ -70,13 +70,31 @@ optional Clang, musl or analysis toolchains. Clean first when changing compiler
 or flags: Make does not track command-line compiler options in existing outputs.
 
 `--full` adds ShellCheck/cppcheck, complete GCC/Clang, genuine musl and sanitizer
-suites, BSD make build/graph/install checks, NDEBUG C units and shared Valgrind
-coverage. `scripts/check-valgrind.sh` is the common local/CI inventory; it builds
+suites, BSD make build/graph/install checks, NDEBUG C units and local Valgrind
+coverage. `scripts/check-valgrind.sh` is the complete local inventory; it builds
 drivers through `make check-build` without rerunning ordinary integration tests.
 The explicit privileged fixture script is CI-only and is never invoked by the
 default local gate. All checks use synthetic loopback services, never Grappa.
 Build outputs live in `.build/`; `make clean` removes that whole directory, so
 keep dependency SDKs and long-lived logs under a separate configured TMPDIR.
+
+Run the standalone local memory checks with a non-sanitized build:
+
+```sh
+make clean
+sh scripts/check-valgrind.sh
+```
+
+Install Valgrind through the host package manager (for example,
+`sudo pacman -S --needed valgrind` on Arch Linux). Verify an actual program
+under Memcheck, not only `valgrind --version`. Some distributions require
+matching loader/libc debug symbols; retain build-ID matching and the strict
+error/leak exits. A user-owned installation may live in ignored `.tooling/`,
+which survives `make clean`. Select its launcher through `PATH` and its
+development headers through `C_INCLUDE_PATH` when using the strict fixture
+targets. Keep package provenance and host-specific setup in that local prefix,
+outside tracked sources. Neither Valgrind nor these environment overrides are
+runtime requirements of gin.
 
 Make targets have distinct roles:
 
@@ -120,8 +138,8 @@ Makefile prerequisites include the implementation files, without compiling an
 included source twice. Isolated Jansson allocator injection is test-only and
 restores the allocator after freeing every DOM. Some internal library allocation
 failures may be classified as malformed JSON; no perfect OOM classification is
-claimed. All four units also run under the shared Valgrind script in CI and
-the local `--full` profile; complete platform/musl/sanitizer suites and NDEBUG
+claimed. All four units also run under the local Valgrind script and
+the optional `--full` profile; complete platform/musl/sanitizer suites and NDEBUG
 units include them.
 Fixtures need no server and do not qualify a real WebSocket connection.
 
@@ -142,7 +160,7 @@ implementation files privately: list them as prerequisites, never link twice.
 `test_history.py` uses `GIN_HISTORY_WSS_DRIVER` for the composed WSS/HTTPS owner.
 Both use `GIN_HISTORY_PREFIX` for instrumentation. Their normal defaults point to
 separate `.build` binaries. All native compiler/platform lanes execute them; the
-local and CI Valgrind tails retain strict leak/error policy. No live Grappa,
+local Valgrind suite retains strict leak/error policy. No live Grappa,
 recipient delivery, encrypted inbox, persistent checkpoints or connected CLI is
 qualified by these fixtures. IDs and timestamps are not interchangeable, and
 unrelated event counters are not state-readiness barriers. The composed fixture
@@ -161,7 +179,7 @@ The [native liveness policy](LIVENESS.md) adds a pure capped-backoff unit,
 private translation-unit clock/I/O tests and verified local HTTPS/WSS fixtures.
 All `make check` lanes include them. `GIN_LIVENESS_DRIVER` selects a private
 native driver and `GIN_LIVENESS_PREFIX` supplies an instrumentation wrapper;
-Valgrind runs in the full local and CI gates. Shims are test-only and do not
+Valgrind runs in the optional full local profile. Shims are test-only and do not
 qualify real libcurl/TLS behavior; native fixtures cover that separate boundary.
 Production `connect` composes startup and selected-window plaintext reception.
 It does not yet use the native heartbeat/reconnect policy; live Grappa
@@ -179,7 +197,7 @@ fault flags or replacement global Jansson allocator.
 
 `scripts/check.sh --full` runs these through GCC, Clang, genuine static musl
 and sanitizer suites, adds NDEBUG units and BSD make build/graph/install checks,
-and runs pure/lookup/fetch tests through the shared Valgrind script.
+and runs pure/lookup/fetch tests through the local Valgrind script.
 `GIN_TOPOLOGY_DRIVER` selects a private fetch driver; `GIN_TOPOLOGY_PREFIX` instruments fixture requests. None of this
 qualifies a live Grappa deployment. Linux, FreeBSD CI remain required.
 
@@ -252,7 +270,8 @@ CI runs:
 - Linux GCC/Clang builds/tests and staged install/uninstall.
 - FreeBSD base compiler/make tests in a pinned VM action.
 - Complete musl tests, BSD make build/graph/install checks and NDEBUG C units.
-- ShellCheck, cppcheck, documentation checks, Valgrind and ASan/UBSan on Linux.
+- ShellCheck, cppcheck, documentation checks and ASan/UBSan on Linux.
+- Privileged filesystem rejection checks in the ordinary GCC job.
 - A fail-closed aggregate `gate`. Runtime changes require every platform and
   analysis job to succeed; failures, cancellation and unexpected skips fail it.
 
@@ -270,8 +289,13 @@ recipe, OS/architecture and installed compiler/development-package versions.
 There are no fallback cache keys or caches of application test results. Cache
 misses run the existing checksum-verified recipes; FreeBSD keeps its native SDK
 build. GCC and Clang both retain their complete ordinary suites, as do musl,
-FreeBSD and ASan/UBSan. Valgrind retains its fixture coverage and strict failure
-policy, using the shared script plus explicit privileged filesystem checks.
+FreeBSD and ASan/UBSan. Valgrind is not installed or executed by GitHub Actions
+and is not a merge prerequisite. Its complete fixture coverage and strict failure
+policy remain available locally through `sh scripts/check-valgrind.sh` and
+`sh scripts/check.sh --full`. Record the tested commit and result when running
+it for memory/ownership/cleanup changes or release qualification. A green CI
+result does not imply that Valgrind ran. Privileged filesystem checks stay in
+GitHub Actions, in the ordinary GCC job.
 
 Workflow permissions default to read-only; third-party actions are pinned to
 full commit SHAs. Fork PR code has no deployment credentials. Passing main
@@ -321,7 +345,7 @@ FIFO/WSS query matrix. `GIN_CONTROL_PREFIX` and `GIN_QUERY_PREFIX` select
 instrumentation wrappers; their corresponding `_DRIVER` variables select private
 driver executables. Query fixtures widen only instrumented setup/normal-reply
 budgets, retaining the separate short silent-deadline case and exact wire/order
-assertions. The local `--full` profile and CI include these under Valgrind; CI also
+assertions. The local `--full` profile includes these under Valgrind; CI
 runs the local root-rejection case in its existing isolated privileged lane.
 See [CONTROL.md](CONTROL.md). `gin run` still cannot execute these commands.
 
@@ -343,8 +367,9 @@ original authoritative values; rejection must not publish output. The shared
 evidence checker is allocation-free, bounds depth and checks structure, strings,
 integers, booleans and null; unused real metadata is type-checked only, not a
 claim of exact floating-point value preservation or arbitrary dependency memory
-safety. The shared local `--full` and CI strict Valgrind inventory includes these tests. No receipt from
-an earlier decoder build qualifies a changed linked decoder or current-head CI.
+safety. The local `--full` and standalone strict Valgrind inventory includes
+these tests. No receipt from an earlier decoder build qualifies a changed
+linked decoder or current-head CI.
 
 The [18.4.1 resource-admission evidence](RESOURCE_ADMISSION.md) maps incremental
 filesystem/checkpoint/output fault cases and the real capacity boundary to their
@@ -354,5 +379,5 @@ The [18.4.2 focused-history evidence](FOCUSED_HISTORY.md) maps the retained and
 expanded HTTPS/WSS scenarios, deterministic clock/stop/pressure/output seams,
 and guarded handoff units. Run `make check-account-history-one` for the native
 fixture, or `make .build/test_account_history_one .build/test_history_handoff`
-then run those units directly. Shared Valgrind checks execute the complete native
+then run those units directly. Local Valgrind checks execute the complete native
 fixture and `check-history-one-units-valgrind`; no live server is contacted.
