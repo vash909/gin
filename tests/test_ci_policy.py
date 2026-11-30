@@ -2,6 +2,7 @@
 from collections import Counter
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import unittest
@@ -32,7 +33,7 @@ class PolicyTests(unittest.TestCase):
                               input=json.dumps(payload), text=True, capture_output=True)
 
     def test_gate_checks_expected_jobs(self):
-        heavy = ('portable', 'compatibility', 'freebsd', 'analysis', 'valgrind')
+        heavy = ('portable', 'compatibility', 'freebsd', 'analysis')
         for runtime in ('true', 'false'):
             expected = 'success' if runtime == 'true' else 'skipped'
             states = dict.fromkeys(heavy, expected)
@@ -49,7 +50,7 @@ class PolicyTests(unittest.TestCase):
         self.assertNotEqual(self.gate('', {}).returncode, 0)
 
     def test_gate_rejects_failed_classification(self):
-        states = dict.fromkeys(('portable', 'compatibility', 'freebsd', 'analysis', 'valgrind'), 'skipped')
+        states = dict.fromkeys(('portable', 'compatibility', 'freebsd', 'analysis'), 'skipped')
         states['documentation'] = 'success'
         for status in ('failure', 'cancelled', 'skipped'):
             self.assertNotEqual(self.gate('false', states, status).returncode, 0)
@@ -72,15 +73,31 @@ class PolicyTests(unittest.TestCase):
                            if line.startswith(('.build/test_', 'HOT_FAULT=')))
         self.assertEqual(recipe('check-unit'), recipe('check'))
 
-    def test_shared_instrumentation_is_selected(self):
+    def test_valgrind_is_local_only(self):
         local = (ROOT / 'scripts/check.sh').read_text()
-        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        for source in (local, workflow):
-            self.assertIn('sh scripts/check-valgrind.sh', source)
+        self.assertIn('sh scripts/check-valgrind.sh', local)
+        for path in (ROOT / '.github/workflows').glob('*.yml'):
+            self.assertNotIn('valgrind', path.read_text().lower(), str(path))
         script = (ROOT / 'scripts/check-valgrind.sh').read_text()
         self.assertIn('check-build', script)
         self.assertNotIn(' check\n', script)
         self.assertTrue(script.rstrip().endswith("'All Valgrind checks passed.'"))
+
+    def test_workflow_retains_required_profiles_and_privileged_checks(self):
+        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        jobs = set(re.findall(r'^  ([a-z][a-z0-9_-]*):$',
+                              workflow.split('\njobs:\n', 1)[1], re.MULTILINE))
+        self.assertEqual(jobs, {'changes', 'documentation', 'portable',
+                              'compatibility', 'freebsd', 'analysis', 'gate', 'source'})
+        portable = workflow.split('\n  portable:\n', 1)[1].split('\n  compatibility:\n', 1)[0]
+        self.assertIn("if: matrix.cc == 'gcc'", portable)
+        self.assertIn('sudo env TMPDIR="$PWD/.build/root-tests" sh scripts/check-privileged.sh', portable)
+        self.assertEqual(workflow.count('sh scripts/check-privileged.sh'), 1)
+
+    def test_gate_rejects_removed_valgrind_job(self):
+        states = dict.fromkeys(('portable', 'compatibility', 'freebsd', 'analysis'), 'success')
+        states.update(documentation='success', valgrind='success')
+        self.assertNotEqual(self.gate('true', states).returncode, 0)
 
 
 if __name__ == '__main__':

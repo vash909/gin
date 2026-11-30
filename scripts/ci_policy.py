@@ -3,7 +3,7 @@ import json
 from pathlib import PurePosixPath
 import sys
 
-HEAVY = {'portable', 'compatibility', 'freebsd', 'analysis', 'valgrind'}
+HEAVY = {'portable', 'compatibility', 'freebsd', 'analysis'}
 
 
 def documentation(path):

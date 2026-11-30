@@ -82,8 +82,8 @@ injection (private translation-unit substitution, no production hooks), helper
 units, held-root filesystem tests and a real libcurl WSS loopback fixture.
 The Python fixture asserts exact output-file bytes after borrowed frames have
 been freed, malformed/encrypted error counts and queue overflow. It uses only a
-public synthetic credential and the existing TLS trust machinery. Valgrind,
-NDEBUG, sanitizer and platform lanes retain the existing gates. Root ownership
+public synthetic credential and the existing TLS trust machinery. NDEBUG,
+sanitizer and platform CI remain required; Valgrind runs locally. Root ownership
 checks require the isolated privileged CI lane; unprivileged skips are explicit.
 Jansson allocation errors are not perfectly distinguishable from parse errors;
 explicit owned-record allocation failure is classified as NOMEM.

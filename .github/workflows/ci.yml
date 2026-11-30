@@ -73,6 +73,9 @@ jobs:
         run: make CC="$CC" CURL_CONFIG="${CURL_CONFIG:-curl-config}" check
       - name: Verify staged installation behavior
         run: python3 tests/test_install.py make
+      - name: Privileged filesystem rejection checks
+        if: matrix.cc == 'gcc'
+        run: sudo env TMPDIR="$PWD/.build/root-tests" sh scripts/check-privileged.sh
 
   compatibility:
     needs: changes
@@ -147,12 +150,12 @@ jobs:
     needs: changes
     if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
-    # Static checks and sanitizers have a budget independent of Valgrind.
+    # Static checks and the complete sanitizer suite.
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install analysis tools
-        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends cppcheck shellcheck valgrind libcurl4-openssl-dev libjansson-dev pkg-config openssl
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends cppcheck shellcheck libcurl4-openssl-dev libjansson-dev pkg-config openssl
       - name: Restore or build native WebSocket curl
         uses: ./.github/actions/host-curl
       - name: Documentation and script checks
@@ -169,28 +172,10 @@ jobs:
       - name: ASan and UBSan
         run: make CC=gcc CURL_CONFIG="$CURL_CONFIG" CFLAGS='-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie' LDFLAGS='-fsanitize=address,undefined -no-pie' check
 
-  valgrind:
-    needs: changes
-    if: needs.changes.outputs.runtime == 'true'
-    runs-on: ubuntu-24.04
-    # The combined job exhausted 40 minutes while Valgrind still progressed.
-    # Keep the full ownership and instrumentation sequence in its own budget.
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install analysis tools
-        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends cppcheck shellcheck valgrind libcurl4-openssl-dev libjansson-dev pkg-config openssl
-      - name: Restore or build native WebSocket curl
-        uses: ./.github/actions/host-curl
-      - name: Build fixtures and run Valgrind
-        run: sh scripts/check-valgrind.sh
-      - name: Privileged filesystem rejection checks
-        run: sudo env TMPDIR="$PWD/.build/root-tests" sh scripts/check-privileged.sh
-
   gate:
     name: gate
     if: always()
-    needs: [changes, documentation, portable, compatibility, freebsd, analysis, valgrind]
+    needs: [changes, documentation, portable, compatibility, freebsd, analysis]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

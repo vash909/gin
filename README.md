@@ -163,11 +163,14 @@ path to a first beta; post-beta E2EE is tracked separately.
 - [Manual](man/gin.1)
 
 Runtime CI exercises complete Linux GCC/Clang, FreeBSD, musl and sanitizer
-suites, focused BSD make/NDEBUG checks, static analysis, Valgrind and staged
-installation. Documentation-only PRs use link/integrity and CI policy checks;
+suites, focused BSD make/NDEBUG checks, static analysis and staged
+installation. Valgrind runs locally through `sh scripts/check-valgrind.sh`
+or the optional `--full` profile; it is not a GitHub check. Documentation-only
+PRs use link/integrity and CI policy checks;
 main and manual runs retain the runtime matrix. `sh scripts/check.sh` runs one
-native suite locally; `--full` reproduces the Linux profiles. Main is PR-only
-with a required CI gate, including for administrators. Passing main builds produce source archives
+native suite locally; `--full` adds the Linux profiles and local Valgrind.
+Main is PR-only with a required CI gate, including for administrators. Passing
+main builds produce source archives
 and SHA-256 checksums, not signed binaries or production deployments.
 
 MIT licensed. Only attributed protocol documentation and its upstream license

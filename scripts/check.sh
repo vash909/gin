@@ -1,5 +1,5 @@
 #!/bin/sh
-# One native suite for everyday work; --full reproduces the Linux CI profiles.
+# One native suite for everyday work; --full adds Linux profiles and Valgrind.
 set -eu
 cd "$(dirname "$0")/.."
 host_curl_config=${CURL_CONFIG:-curl-config}
