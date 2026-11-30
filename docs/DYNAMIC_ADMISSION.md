@@ -98,6 +98,12 @@ borrowed LIVE seeding, conflict/scope/count refusal and explicit generation
 reconciliation with sticky failure. Existing 18.4.1/18.4.2 units retain their
 resource, deadline/clock, pressure and partial-output evidence.
 
+A server heartbeat reply may race orderly client shutdown. The fixture accepts
+TCP reset only on the current WSS connection after the parent requested stop,
+reaped a successful client and independently validated the completed output and
+receipt assertions. Startup/authentication resets, SSL EOF, timeouts and
+unverified stops remain errors; a pure policy test checks those boundaries.
+
 The unfiltered fixture is registered in ordinary/component/account CLI checks.
 Make graph tests verify its build closure and registration; local strict
 Valgrind uses `make check-account-dynamic-valgrind`. GitHub CI does not execute

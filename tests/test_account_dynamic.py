@@ -83,6 +83,23 @@ for target in ('$server', 'Peer', 'Aaron'):
     EXPECTED += [('GET', p) for p in ('/api/config', '/me', path(target))]
 
 
+def verified_stop_reset(exc, attempt, target, requested, verified):
+    return (isinstance(exc, ConnectionResetError) and attempt == 2 and target == WS
+            and requested is True and verified is True)
+
+
+class ClosePolicy(unittest.TestCase):
+    def test_only_verified_current_wss_stop_accepts_tcp_reset(self):
+        good = [ConnectionResetError(), 2, WS, True, True]
+        self.assertTrue(verified_stop_reset(*good))
+        for index, value in ((0, ssl.SSLEOFError()), (0, TimeoutError()),
+                             (1, 0), (1, 1), (2, '/auth/login'),
+                             (3, False), (4, False)):
+            args = good[:]
+            args[index] = value
+            self.assertFalse(verified_stop_reset(*args))
+
+
 class DynamicAccount(unittest.TestCase):
     tls = test_http.HTTPTests.tls
     lock_available = legacy.CLI.lock_available
@@ -117,13 +134,15 @@ class DynamicAccount(unittest.TestCase):
                       'startup', 'startup_release', 'query_sent', 'query_ack',
                       'extend', 'joined2', 'ack2', 'http2', 'release2',
                       'metadata', 'http_second', 'heartbeat_ack', 'heartbeat_http',
-                      'heartbeat_query', 'cancelled')}
+                      'heartbeat_query', 'cancelled', 'shutdown_requested',
+                      'shutdown_verified', 'wss_closed')}
             state.update(records=[], joins=[], errors=[], workers=[], eof=[], ws=0,
                          queries=[], focused_gets=0, expected=expected)
 
             def worker(raw):
                 stream = None
                 attempt = 0
+                target = None
                 status = 200
                 try:
                     raw.settimeout(8)
@@ -272,6 +291,8 @@ class DynamicAccount(unittest.TestCase):
                                 if not block:
                                     assert not buffered
                                     state['eof'].append(attempt)
+                                    if attempt == 2:
+                                        state['wss_closed'].set()
                                     return
                                 buffered.extend(block)
                                 continue
@@ -385,7 +406,19 @@ class DynamicAccount(unittest.TestCase):
                         stream.sendall(('HTTP/1.1 ' + str(status) + ' Fixture\r\n').encode() + b'Connection: close\r\nContent-Length: ' +
                                        str(len(payload)).encode() + b'\r\n\r\n' + payload)
                 except BaseException as exc:
-                    state['errors'].append(type(exc).__name__ + ': ' + str(exc))
+                    # A heartbeat reply can race an independently reaped,
+                    # successful SIGTERM stop. Only this current WSS close
+                    # variant is allowed after parent validation; all unrelated
+                    # resets, unconfirmed stops and timeouts remain failures.
+                    closing = (isinstance(exc, ConnectionResetError) and attempt == 2 and
+                               target == WS and state['shutdown_requested'].is_set())
+                    verified = closing and state['shutdown_verified'].wait(3)
+                    if verified_stop_reset(exc, attempt, target,
+                                           state['shutdown_requested'].is_set(), bool(verified)):
+                        state['eof'].append(attempt)
+                        state['wss_closed'].set()
+                    else:
+                        state['errors'].append(type(exc).__name__ + ': ' + str(exc))
                 finally:
                     if stream is not None:
                         stream.close()
@@ -736,6 +769,7 @@ class DynamicAccount(unittest.TestCase):
                     finally:
                         state['release'].set()
                         if proc.poll() is None:
+                            state['shutdown_requested'].set()
                             proc.send_signal(signal.SIGTERM)
                         proc.wait(timeout=5)
                     self.assertEqual(proc.returncode, 0, bytes(collector.data))
@@ -745,6 +779,8 @@ class DynamicAccount(unittest.TestCase):
                                                        b'0', b'1', b'0', b'0', b'0', b'1'])
                         self.assertEqual(status[13:15], [b'1', b'3'] if mode == 'heartbeat-query' else [b'0', b'0'])
                         self.assertEqual(status[15:], [b'0'])
+                    state['shutdown_verified'].set()
+                    self.assertTrue(state['wss_closed'].wait(3), 'current WSS close not observed')
                     self.assertEqual(state['eof'], [1, 2])
                     self.assertTrue(self.lock_available(root))
                     self.assertFalse((root / '.gin.credentials').exists())
