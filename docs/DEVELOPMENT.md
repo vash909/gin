@@ -381,3 +381,8 @@ and guarded handoff units. Run `make check-account-history-one` for the native
 fixture, or `make .build/test_account_history_one .build/test_history_handoff`
 then run those units directly. Local Valgrind checks execute the complete native
 fixture and `check-history-one-units-valgrind`; no live server is contacted.
+
+The [18.4.3 dynamic owner evidence](DYNAMIC_ADMISSION.md) maps actual account
+HTTPS/WSS admission, interleaving and failure fixtures. Run
+`make check-account-dynamic` or local `make check-account-dynamic-valgrind`;
+both execute the complete fixture, with no live credentials or external writes.

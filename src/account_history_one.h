@@ -64,6 +64,22 @@ struct gin_account_history_one_result {
  */
 struct gin_account_history_one_result gin_account_history_one(
  const struct gin_account_history_one_input *);
+/* Serialized dynamic-owner composition. Seed pages remain borrowed until
+ * return and must be typed one-row LIVE pages for the selected scope. The
+ * observer runs outside transport callbacks before any LIVE append/merge;
+ * IGNORE defers/suppresses an old destination, OK allows ordinary processing.
+ * The selected scope must return OK. Owner-owned copies retain selected LIVE
+ * across a pending-metadata unwind; failed recovery never supplies a handoff.
+ * No observer may service/reenter this component or mutate borrowed owners. */
+struct gin_account_history_one_live {
+ const struct gin_history_page *const *seed;
+ size_t count;
+ enum gin_history_code (*observe)(void *, const struct gin_account_destination *,
+                                 const struct gin_history_page *, int selected);
+ void *opaque;
+};
+struct gin_account_history_one_result gin_account_history_one_controlled(
+ const struct gin_account_history_one_input *, const struct gin_account_history_one_live *);
 /* Outside-callback current-binding check used by the LIVE handoff. Does not
  * repeat HTTP/history or apply metadata. Recovery deadline no longer applies;
  * supplied last_ms conserves monotonic observations across guard calls. Owned

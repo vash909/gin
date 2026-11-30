@@ -41,5 +41,14 @@ enum gin_history_code gin_account_history_handoff_classify(
 enum gin_history_code gin_account_history_handoff_check(
  struct gin_account_history_handoff *, const struct gin_account_history_one_input *,
  int input_ready);
+/* Explicit owner reconciliation after one successful append-only inventory
+ * generation and resource preparation. Keep the immutable overlap baseline;
+ * revalidate the same pointers, scope/epoch, joined selected/old sources and
+ * current admission metadata before changing the generation. Newly registered
+ * unadmitted QUERY sources may still be awaiting subscription. No refetch,
+ * allocation, baseline relabelling on take, FIFO action or failed-fence revival. */
+enum gin_history_code gin_account_history_handoff_reconcile(
+ struct gin_account_history_handoff *, const struct gin_account_history_one_input *,
+ uint64_t previous_generation);
 void gin_account_history_handoff_free(struct gin_account_history_handoff *);
 #endif

@@ -3,15 +3,25 @@
 #include "account_history_bootstrap.h"
 #include "gin_send.h"
 #include "gin_control.h"
-/* Private single synchronous owner; no CLI, discovery, login, reconnect or FIFO.
+#include "gin_liveness.h"
+enum gin_account_admission_phase {
+ GIN_ACCOUNT_ADMISSION_NONE, GIN_ACCOUNT_ADMISSION_INVENTORY,
+ GIN_ACCOUNT_ADMISSION_RESOURCES, GIN_ACCOUNT_ADMISSION_SUBSCRIPTION,
+ GIN_ACCOUNT_ADMISSION_HISTORY, GIN_ACCOUNT_ADMISSION_LIVE
+};
+/* Private single synchronous account owner; caller supplies discovery/login.
  * All input handles/strings are borrowed until return, including a held root.
  * Caller initializes HTTP and MUST retain global state if quarantined is set.
  * This owner retains a quarantined receiver/Native allocation until restart.
  * stop and phase run outside curl callbacks; no reentry or borrowed mutation.
- * phase 1 is actual Native READY/drained; phase 2 is completed initial history,
- * not an account/CLI READY guarantee. Startup has one aggregate 60s episode.
+ * phase 1 is actual Native READY/drained; phase 2 is completed initial history;
+ * phase 3 marks one new QUERY's guarded history/LIVE handoff. These callbacks
+ * do not enable a new FIFO parser. Startup has one aggregate 60s episode.
  * Steady service is bounded per call and runs until stop/terminal/error.
- * History-return handoff dedup is NOT qualified. Anchors never infer live IDs.
+ * Additive inventory has one conserved 60s admission episode, exact subscription
+ * ACKs, resource preparation and focused REST/LIVE recovery. Each completed new
+ * QUERY retains its immutable overlap fence; later unique LIVE IDs are not a
+ * global dedup set. Anchors never infer live IDs. No automatic reconnect.
  */
 enum gin_account_owner_code {
  GIN_ACCOUNT_OWNER_OK, GIN_ACCOUNT_OWNER_INVALID, GIN_ACCOUNT_OWNER_CLOCK,
@@ -30,6 +40,7 @@ struct gin_account_owner_input {
  struct gin_http_control *stop;
  void (*phase)(void *, unsigned);
  void *phase_context;
+ const struct gin_liveness_settings *liveness; /* NULL: 30s/10s heartbeats, no retry. */
 };
 struct gin_account_owner_result {
  enum gin_account_owner_code code;
@@ -40,6 +51,11 @@ struct gin_account_owner_result {
  struct gin_account_history_bootstrap_result history;
  size_t appended;
  int stopped, terminal, cleanup_failed, quarantined;
+ enum gin_account_admission_phase admission_phase;
+ enum gin_history_code focused;
+ uint64_t inventory_generation;
+ size_t new_windows, ready_windows, pending_windows, focused_appended;
+ int inventory_pending;
 };
 struct gin_account_owner_result gin_account_owner_run(const struct gin_account_owner_input *);
 /* Explicit PLAIN FIFO opt-in for frozen-plan channels/already-open queries,
@@ -50,9 +66,12 @@ struct gin_account_owner_result gin_account_owner_run(const struct gin_account_o
  * it never closes the copy or transfers ownership. Caller retains the original
  * held root through return. Acceptance is not membership or a local window.
  * PART acceptance does not stop the account or remove local windows/logs/FIFOs.
- * QUERY uses the same live root, explicit PLAIN, one Native operation slot and
- * a 5000ms deadline. Pending QUERY blocks all FIFO parsing, not WSS service.
- * No automatic action, retry, replay, echo or new local window projection. */
+ * QUERY retains one owned command/ID for heartbeat BUSY (no operation admitted),
+ * conserving its 5000ms allowance across submission and reply. Pending QUERY
+ * and dynamic admission block FIFO parsing while WSS/heartbeats run.
+ * Observed additive inventory projects new QUERY resources and guarded output.
+ * ACK alone creates no window. New-window input parsers remain 18.4.4.
+ * No admitted operation retry/replay or local outgoing echo. */
 struct gin_account_fifo_result {
  struct gin_account_owner_result owner;
  struct gin_send_result terminal;
@@ -63,6 +82,7 @@ struct gin_account_fifo_result {
  enum gin_query_code query_submission_code;
  uint64_t query_submission_id;
  int has_query_submission;
+ uint64_t query_unsubmitted_id; /* consumed command, no Native admission; see owner stop/error */
  struct gin_query_result query_terminal;
  int has_query_terminal;
 };

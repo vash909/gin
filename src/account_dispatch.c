@@ -359,7 +359,8 @@ static enum gin_session_code dispatch_next(struct gin_account_dispatch *d,
         selected.window_index=i;selected.role=peer?GIN_RENDER_QUERY:GIN_RENDER_CHANNEL;
     }
 project_selected:
-    if(d->registry && selected.window_index!=SIZE_MAX && !d->admitted[selected.window_index]) goto done;
+    if(d->registry && selected.window_index!=SIZE_MAX && !d->admitted[selected.window_index] &&
+       !(typed==2 && selected.window_index>=d->cold_windows && selected.role==GIN_RENDER_QUERY)) goto done;
     strcpy(settings.origin,id->origin);strcpy(settings.local.network,net->slug);strcpy(settings.local.chantypes,d->chantypes);
     strcpy(settings.local.target,window && selected.role!=GIN_RENDER_STATUS?window->name.original_wire_target:"$server");strcpy(settings.mode,"plain");
     context.settings=&settings;context.subject=id->subject_name;context.own_nick=net->own_nick;
@@ -401,4 +402,11 @@ enum gin_session_code gin_account_dispatch_next_inventory_typed(struct gin_accou
 {
     if(!d || !d->registry || !fresh_out || *fresh_out) return GIN_SESSION_INVALID;
     return dispatch_next(d,destination,record,history,fresh_out,1);
+}
+enum gin_session_code gin_account_dispatch_next_inventory_staged(struct gin_account_dispatch *d,
+    struct gin_account_destination *destination,struct gin_render_record **record,struct gin_history_page **history,
+    struct gin_account_inventory **fresh_out)
+{
+    if(!d || !d->registry || !fresh_out || *fresh_out) return GIN_SESSION_INVALID;
+    return dispatch_next(d,destination,record,history,fresh_out,2);
 }

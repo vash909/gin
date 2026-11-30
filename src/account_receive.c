@@ -14,6 +14,8 @@ struct gin_account_receive {
     char subject_id[37], subject_name[GIN_CREDENTIAL_NAME_MAX+1];
     struct gin_live_queue *queue;
     size_t topics;
+    size_t initial_topics;
+    int startup_open;
     char expected[GIN_CONNECT_TOPICS_MAX][GIN_WS_TOPIC_CAP];
     int64_t receive_ms;
     enum gin_connect_code failure;
@@ -86,7 +88,7 @@ static enum gin_connect_code receive_new(const struct gin_connect_settings *s,
     if (code) goto fail;
     strcpy(a->origin,c->origin); strcpy(a->subject_id,c->subject_id); strcpy(a->subject_name,c->subject_name);
     a->identity.origin=a->origin; a->identity.subject_id=a->subject_id; a->identity.subject_name=a->subject_name;
-    a->topics=count+1;
+    a->topics=count+1;a->initial_topics=a->topics;
     for (i=0;i<a->topics;i++) {
         if (a->hot && i) {
             if (!subs[i-1].network || strlen(subs[i-1].network)>255 ||
@@ -225,20 +227,37 @@ enum gin_connect_code gin_account_receive_start(struct gin_account_receive *a)
         if (refreshed) a->failure=refreshed;
         if (!code) code=refreshed;
     }
+    a->startup_open=!code && a->hot && a->topics==a->initial_topics;
     return code;
 }
-enum gin_connect_code gin_account_receive_service(struct gin_account_receive *a,unsigned wait,int64_t receive_ms)
+static enum gin_connect_code receive_service(struct gin_account_receive *a,unsigned wait,int64_t receive_ms,int starting)
 {
     enum gin_connect_code code;
     if (!a) return GIN_CONNECT_INVALID;
     if (a->failure) return a->failure;
     if (!consistent(a)) { discard(a); return (a->failure=GIN_CONNECT_SCOPE); }
-    if (a->hot && gin_live_queue_count(a->queue)) return GIN_CONNECT_INVALID;
+    if (a->hot && gin_live_queue_count(a->queue) && !starting) return GIN_CONNECT_INVALID;
+    if (!starting) a->startup_open=0;
     a->receive_ms=receive_ms; code=gin_connect_service(a->native,wait);
     if (a->failure) return a->failure;
     if (code!=GIN_CONNECT_OK) discard(a);
     return code;
 }
+enum gin_connect_code gin_account_receive_service(struct gin_account_receive *a,unsigned wait,int64_t receive_ms)
+{ return receive_service(a,wait,receive_ms,0); }
+enum gin_connect_code gin_account_receive_startup_service(struct gin_account_receive *a,
+ unsigned wait,int64_t receive_ms,uint64_t epoch)
+{
+ enum gin_connect_state state=a?gin_connect_get_state(a->native):GIN_CONNECT_STOPPED;
+ if(!a || !a->hot || !a->startup_open || a->topics!=a->initial_topics || !epoch ||
+    epoch!=gin_account_receive_epoch(a) || (state!=GIN_CONNECT_JOINING && state!=GIN_CONNECT_READY)) return GIN_CONNECT_INVALID;
+ return receive_service(a,wait,receive_ms,1);
+}
+enum gin_connect_code gin_account_receive_set_liveness(struct gin_account_receive *a,
+ const struct gin_liveness_settings *settings)
+{ return a?gin_connect_set_liveness(a->native,settings):GIN_CONNECT_INVALID; }
+struct gin_liveness_status gin_account_receive_liveness_status(const struct gin_account_receive *a)
+{ return gin_connect_liveness_status(a?a->native:NULL); }
 const struct gin_live_view *gin_account_receive_peek(const struct gin_account_receive *a)
 {
     const struct gin_live_view *v;
