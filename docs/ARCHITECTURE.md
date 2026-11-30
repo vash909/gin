@@ -7,6 +7,12 @@ CLI. The 18.4 development candidate composes FIFO send/control, native
 liveness and bounded history/restart recovery; qualification remains pending.
 No live Grappa interoperability is claimed.
 
+The separate account executable now composes
+[serialized additive query admission](DYNAMIC_ADMISSION.md): stable registry
+slots, subscription ACKs, resource preparation, focused history and guarded
+LIVE handoff. Old windows remain serviced. New-query input parser attachment
+and account-wide reconnect/lifecycle qualification remain later roadmap units.
+
 ## Scope and project boundary
 
 Gin is an **independent companion project**: a headless Unix file/FIFO frontend

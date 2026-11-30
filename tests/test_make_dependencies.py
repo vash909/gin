@@ -97,6 +97,41 @@ INVENTORY_CASES = (
 class FreshCheckGraph(unittest.TestCase):
     HISTORY_ONE_ROLE = ".build/account_history_one_wss_driver"
 
+    def test_dynamic_owner_recursive_inputs(self):
+        self.assert_project_inputs_rebuild('.build/gin_account_admission_observer')
+
+    def test_dynamic_owner_log_prefix_survives_child_cwd(self):
+        import test_account_dynamic as dynamic
+        for log in ('.build/dynamic.%p.log', '.build/path with spaces.%p.log'):
+            self.assertEqual(dynamic.prefix_args(shlex.join(['valgrind', '--log-file=' + log])),
+                             ['valgrind', '--log-file=' + str(ROOT / log)])
+
+    def test_dynamic_owner_unfiltered_registration(self):
+        with tempfile.TemporaryDirectory(prefix='gin-dynamic-graph-', dir=graph_scratch()) as temporary:
+            work = Path(temporary)
+            for directory in ('src', 'include', 'tests'):
+                (work / directory).symlink_to(ROOT / directory, target_is_directory=True)
+            for entry in ('check', 'check-account-components', 'check-account-cli',
+                          'check-account-dynamic', 'check-account-dynamic-valgrind'):
+                with self.subTest(entry=entry):
+                    result = subprocess.run([MAKE, *graph_header_override(work), '-f', str(ROOT / 'Makefile'),
+                        'PYTHON=' + shlex.join([sys.executable, '-B']), '-n', entry], cwd=work,
+                        capture_output=True, text=True, timeout=10, check=False)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    commands = [shlex.split(line) for line in result.stdout.splitlines()
+                                if 'test_account_dynamic.py' in line]
+                    expected = [sys.executable, '-B', '-m', 'unittest', 'discover', '-s',
+                                'tests', '-p', 'test_account_dynamic.py', '-v']
+                    if entry.endswith('-valgrind'):
+                        expected.insert(0, 'GIN_ACCOUNT_DYNAMIC_PREFIX=valgrind --trace-children=yes '
+                            '--error-exitcode=99 --leak-check=full --show-leak-kinds=all '
+                            '--errors-for-leak-kinds=all --log-file=.build/dynamic-valgrind.%p.log')
+                        expected.insert(0, 'GIN_ACCOUNT_DYNAMIC_SETUP_PROFILE=instrumented-positive')
+                    self.assertEqual(commands, [expected])
+                    self.assertEqual(result.stdout.count(' -o .build/gin_account_admission_observer '), 1)
+        self.assertEqual((ROOT / 'scripts/check-valgrind.sh').read_text().count(
+            'make CURL_CONFIG="$host_curl_config" check-account-dynamic-valgrind'), 1)
+
     def history_one_expected(self, instrumented=False):
         return (["GIN_HISTORY_ONE_SETUP_PROFILE=instrumented-positive", "GIN_HISTORY_ONE_PREFIX=valgrind --trace-children=yes --error-exitcode=99 --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all --log-file=.build/history-one-valgrind-$$.%p.log"] if instrumented else []) + ["GIN_HISTORY_ONE_DRIVER=${PWD}/" + self.HISTORY_ONE_ROLE,
                 "GIN_HISTORY_ONE_ROOT=${PWD}/.build/history-one-root-$$",

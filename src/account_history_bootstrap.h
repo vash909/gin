@@ -2,6 +2,7 @@
 #define GIN_ACCOUNT_HISTORY_BOOTSTRAP_H
 #include "account_output.h"
 #include "http_control.h"
+#include "account_registry.h"
 /* Private synchronous initial-history tracer. All handles, snapshots, strings,
  * credentials and HTTP global state are BORROWED for the entire call. Caller
  * guarantees matching receiver/dispatcher/output/plan/topology relationship.
@@ -42,4 +43,20 @@ struct gin_account_history_bootstrap_result {
 };
 struct gin_account_history_bootstrap_result gin_account_history_bootstrap(
  const struct gin_account_history_bootstrap_input *);
+/* Dynamic owner adapter. The immutable cold topology/plan remain borrowed;
+ * only append-only registry/resources and dispatcher metadata may be reconciled
+ * by inventory(). It takes ownership of each proposal even on failure. Observe
+ * runs outside transport callbacks and may retain new-window LIVE copies with
+ * IGNORE; ordinary cold rows continue through this bootstrap's recovery.
+ * No nested transport service, HTTP or cold-destination replay is permitted. */
+struct gin_account_history_bootstrap_owner {
+ const struct gin_account_registry_scope *scope;
+ enum gin_history_code (*inventory)(void *, struct gin_account_inventory *);
+ enum gin_history_code (*observe)(void *,const struct gin_account_destination *,
+                                 const struct gin_history_page *);
+ void *opaque;
+};
+struct gin_account_history_bootstrap_result gin_account_history_bootstrap_controlled(
+ const struct gin_account_history_bootstrap_input *,
+ const struct gin_account_history_bootstrap_owner *);
 #endif

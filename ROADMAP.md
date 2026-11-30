@@ -190,6 +190,10 @@ Keep historical failed runs, unresolved causes and missing evidence explicit.
         routing and becomes usable only after the required stages succeed,
         without reconnecting, renumbering old slots or rebuilding old parsers.
         Cancellation and each failed stage leave explicit owned/pending state.
+        See [dynamic owner admission evidence](docs/DYNAMIC_ADMISSION.md) for
+        the composed account path, bounds and actual executable fixtures;
+        new-window input parser attachment remains 18.4.4. Required PR CI on
+        the current revision qualifies this unit.
 
       - **18.4.4 — Connect dynamic FIFO routing and window lifecycle.** Admit a
         new window's real input parser at the owner's readiness boundary; route

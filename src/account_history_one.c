@@ -16,6 +16,7 @@ struct one_destination {
 };
 struct one_owner {
  const struct gin_account_history_one_input *in;
+ const struct gin_account_history_one_live *live;
  struct gin_account_history_one_result result;
  struct one_destination destinations[ONE_DEST];
  size_t count, selected;
@@ -42,7 +43,8 @@ static enum gin_history_code one_check(struct one_owner *o)
  if(now<o->now) return GIN_HISTORY_INVALID;
  o->now=now;
  if(!o->steady && now>=o->in->deadline_ms) return GIN_HISTORY_DEADLINE;
- if(gin_account_receive_state(o->in->receiver)!=GIN_CONNECT_READY ||
+ if((gin_account_receive_state(o->in->receiver)!=GIN_CONNECT_READY &&
+     (!o->steady || gin_account_receive_state(o->in->receiver)!=GIN_CONNECT_JOINING)) ||
     gin_account_receive_epoch(o->in->receiver)!=s->epoch) return GIN_HISTORY_STALE;
  id=gin_account_receive_identity(o->in->receiver);
  /* Display identity belongs to the current receiver/registry, not the stored
@@ -137,6 +139,13 @@ static enum gin_history_code one_drain(struct one_owner *o)
      !gin_history_scope_equal(&o->destinations[i].scope,gin_history_page_scope(page))) goto discard;
   row=gin_history_page_row(page,0);
   if(!row || row->id<=0) {c=GIN_HISTORY_UNSUPPORTED;goto discard;}
+  if(o->live && o->live->observe) {
+   c=o->live->observe(o->live->opaque,&destination,page,i==o->selected);
+   if(c==GIN_HISTORY_IGNORE && i!=o->selected) {
+    gin_render_record_free(record);gin_history_page_free(page);continue;
+   }
+   if(c!=GIN_HISTORY_OK) goto discard;
+  }
   for(j=0;j<o->identities_count;j++) if(o->identities[j].destination==i && o->identities[j].id==row->id) break;
   if(j==o->identities_count) {
    if(j==GIN_HISTORY_LIVE_ROWS_MAX) {c=GIN_HISTORY_LIMIT;goto discard;}
@@ -195,6 +204,22 @@ static int one_joined(struct one_owner *o,size_t i)
  return sub && source && source->state==GIN_CONNECT_TOPIC_JOINED && source->join_ref && *source->join_ref &&
   gin_ws_topic(o->in->scope->topic_subject,sub->network,sub->target,topic,sizeof(topic),&length)==GIN_WS_VALUE_OK && !strcmp(source->topic,topic);
 }
+static int one_unadmitted_source(struct one_owner *o,size_t i)
+{
+ const struct gin_connect_subscription *sub=gin_account_registry_source_at(o->in->registry,i);
+ size_t j,n;char topic[GIN_WS_TOPIC_CAP],candidate[GIN_WS_TOPIC_CAP];
+ if(!o->steady || !sub || !sub->network || !sub->target ||
+    gin_ws_topic(o->in->scope->topic_subject,sub->network,sub->target,topic,sizeof(topic),&n)!=GIN_WS_VALUE_OK) return 0;
+ for(j=0;j<gin_account_registry_window_count(o->in->registry);j++) {
+  const struct gin_topology_window *w=gin_account_registry_window_at(o->in->registry,j);
+  struct gin_account_dispatch_hot_result ds=gin_account_dispatch_hot_status(o->in->dispatcher,
+   o->in->receiver,o->in->registry,o->in->scope,o->in->generation,j);
+  if(w->role==GIN_REMOTE_QUERY && ds.code==GIN_SESSION_OK && !ds.window_admitted &&
+     gin_ws_topic(o->in->scope->topic_subject,w->name.input_network_slug,w->name.original_wire_target,
+                  candidate,sizeof(candidate),&n)==GIN_WS_VALUE_OK && !strcmp(topic,candidate)) return 1;
+ }
+ return 0;
+}
 static enum gin_history_code one_snapshot(struct one_owner *o)
 {
  const struct gin_account_history_one_input *in=o->in;
@@ -251,7 +276,10 @@ static enum gin_history_code one_snapshot(struct one_owner *o)
   if(!w || w->role!=GIN_REMOTE_QUERY) return GIN_HISTORY_ROUTE;
   for(i=0;i<gin_account_registry_source_count(in->registry);i++) {
    const struct gin_connect_subscription *sub=gin_account_registry_source_at(in->registry,i);
-   if(!one_joined(o,i)) return GIN_HISTORY_ROUTE;
+   if(!one_joined(o,i)) {
+    if(one_unadmitted_source(o,i)) continue;
+    return GIN_HISTORY_ROUTE;
+   }
    if(sub->network && sub->target && !strcmp(sub->network,s->network_slug) && !strcmp(sub->target,s->target)) found=1;
   }
   if(!found) return GIN_HISTORY_ROUTE;
@@ -276,12 +304,14 @@ static enum gin_history_code one_arguments(const struct gin_account_history_one_
     gin_account_registry_window_at(in->registry,in->window_index)->role!=GIN_REMOTE_QUERY) return GIN_HISTORY_INVALID;
  return GIN_HISTORY_OK;
 }
-struct gin_account_history_one_result gin_account_history_one(const struct gin_account_history_one_input *in)
+struct gin_account_history_one_result gin_account_history_one_controlled(const struct gin_account_history_one_input *in,
+ const struct gin_account_history_one_live *live)
 {
  struct one_owner o;
  struct gin_http_control control={one_tick,&o,0};
  size_t j;unsigned wait=0;
- memset(&o,0,sizeof(o));o.in=in;o.result.code=GIN_HISTORY_INVALID;o.result.incomplete=1;
+ memset(&o,0,sizeof(o));o.in=in;o.live=live;o.result.code=GIN_HISTORY_INVALID;o.result.incomplete=1;
+ if(live && ((live->count && !live->seed) || live->count>GIN_HISTORY_LIVE_ROWS_MAX)) return o.result;
  o.result.code=one_arguments(in);if(o.result.code!=GIN_HISTORY_OK) return o.result;
  o.result.code=one_check(&o);if(o.result.code!=GIN_HISTORY_OK) return o.result;
  if(o.now>UINT64_MAX-GIN_HISTORY_ATTEMPT_MS_MAX || in->deadline_ms-o.now>GIN_HISTORY_ATTEMPT_MS_MAX) {o.result.code=GIN_HISTORY_INVALID;return o.result;}
@@ -291,6 +321,23 @@ struct gin_account_history_one_result gin_account_history_one(const struct gin_a
  o.result.code=one_boundary(&o,&wait);if(o.result.code!=GIN_HISTORY_OK) goto done;
  o.result.code=gin_history_recovery_new(&o.destinations[o.selected].scope,o.destinations[o.selected].anchor,GIN_HISTORY_PAGE_DEFAULT,o.now,&o.recovery);
  if(o.result.code!=GIN_HISTORY_OK) goto done;
+ for(j=0;live && j<live->count;j++) {
+  const struct gin_history_page *seed=live->seed[j];
+  const struct gin_history_row *row=gin_history_page_row(seed,0);size_t k;
+  if(!seed || gin_history_page_source(seed)!=GIN_HISTORY_LIVE || gin_history_page_count(seed)!=1 ||
+     !row || row->id<=0 || !gin_history_scope_equal(gin_history_page_scope(seed),&o.destinations[o.selected].scope)) {
+   o.result.code=GIN_HISTORY_INVALID;goto done;
+  }
+  o.result.code=one_reserve(&o,gin_history_page_owned_bytes(seed),1,1);
+  if(o.result.code!=GIN_HISTORY_OK) goto done;
+  for(k=0;k<o.identities_count;k++) if(o.identities[k].destination==o.selected && o.identities[k].id==row->id) break;
+  if(k==o.identities_count) {
+   if(k==GIN_HISTORY_LIVE_ROWS_MAX) {o.result.code=GIN_HISTORY_LIMIT;goto done;}
+   o.identities[k].destination=o.selected;o.identities[k].id=row->id;o.identities_count++;
+  }
+  o.result.code=gin_history_recovery_live(o.recovery,seed,o.now);
+  if(o.result.code!=GIN_HISTORY_OK) goto done;
+ }
  for(;;) {
   struct gin_history_request request;
   struct gin_history_page *page=NULL;
@@ -350,6 +397,8 @@ struct gin_account_history_one_result gin_account_history_one(const struct gin_a
  for(j=0;j<o.identities_count;j++) gin_history_page_free(o.identities[j].old);
  return o.result;
 }
+struct gin_account_history_one_result gin_account_history_one(const struct gin_account_history_one_input *in)
+{ return gin_account_history_one_controlled(in,NULL); }
 
 enum gin_history_code gin_account_history_one_current(const struct gin_account_history_one_input *in,
  uint64_t *last_ms,struct gin_history_scope *scope)

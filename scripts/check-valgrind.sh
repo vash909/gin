@@ -73,4 +73,5 @@ make CURL_CONFIG="$host_curl_config" check-account-history-one-valgrind
 make CURL_CONFIG="$host_curl_config" check-history-one-units-valgrind
 GIN_ACCOUNT_HOT_DRIVER=.build/account_receive_hot_wss_driver GIN_ACCOUNT_HOT_PREFIX='valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all' python3 -m unittest discover -s tests -p test_account_receive_hot_wss.py -v
 valgrind --quiet --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=all .build/test_account_receive_hot
+make CURL_CONFIG="$host_curl_config" check-account-dynamic-valgrind
 printf '%s\n' 'All Valgrind checks passed.'

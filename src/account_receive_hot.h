@@ -1,6 +1,7 @@
 #ifndef GIN_ACCOUNT_RECEIVE_HOT_H
 #define GIN_ACCOUNT_RECEIVE_HOT_H
 #include "account_receive.h"
+#include "gin_liveness.h"
 /* Explicit opt-in, single-owner membership only; no routing, plaintext,
  * history, filesystem or readiness authority. Legacy objects cannot upgrade.
  * Fresh NULL output required; inputs and outputs must be disjoint. Constructor
@@ -32,4 +33,16 @@ enum gin_connect_code gin_account_receive_new_hot(
 enum gin_connect_code gin_account_receive_subscribe_query_live(
  struct gin_account_receive *, const char *exact_network_slug,
  const char *original_peer, uint64_t expected_epoch, size_t *source_out);
+/* Cold-start-only pump: no borrowed queue view may be retained by the caller.
+ * Preserve bounded owned rows while initial JOIN ACKs are still outstanding.
+ * Exact current epoch and unchanged initial membership are required. The first
+ * ordinary service call seals this entrypoint for the episode; no later use
+ * relaxes the hot drain-before-service contract. Limits/failures are unchanged. */
+enum gin_connect_code gin_account_receive_startup_service(
+ struct gin_account_receive *, unsigned, int64_t, uint64_t);
+/* Explicit owner policy, copied once before start. No Native handle exposure,
+ * automatic retries, clock override, I/O or credential duplication. */
+enum gin_connect_code gin_account_receive_set_liveness(
+ struct gin_account_receive *, const struct gin_liveness_settings *);
+struct gin_liveness_status gin_account_receive_liveness_status(const struct gin_account_receive *);
 #endif

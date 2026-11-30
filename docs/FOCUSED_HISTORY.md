@@ -2,9 +2,9 @@
 
 This private component finishes one newly admitted QUERY's bounded history and
 its guarded transition to ordinary LIVE projection. It builds on 18.4.1's
-resources. It does not wire the dynamic account owner, create an input parser,
-authorize live Grappa traffic or declare the beta complete. Serialized owner
-integration and FIFO lifecycle remain roadmap 18.4.3 and 18.4.4.
+resources. It does not itself create an input parser, authorize live Grappa
+traffic or declare the beta complete. The [18.4.3 serialized account owner](DYNAMIC_ADMISSION.md)
+now composes it; new-window FIFO parser lifecycle remains roadmap 18.4.4.
 
 ## Recovery episode
 
@@ -74,8 +74,8 @@ The later serialized owner uses this sequence:
 The resource FIFOs and dispatcher routing flags already exist before history;
 they are not logical input readiness. These components never create or enable
 an input parser. Only an OK guarded successful handoff supplies the prerequisite
-for the owner to do so. The actual dynamic owner/FIFO wiring remains the next
-roadmap units, not a property inferred from an open FIFO descriptor.
+for the owner to do so. Dynamic input parser wiring remains 18.4.4, not a
+property inferred from an open FIFO descriptor.
 
 The fence has fixed bounded baseline storage and does not remember every later
 unique LIVE row. It does not provide global, cross-restart or exactly-once
@@ -83,8 +83,8 @@ deduplication. It never feeds post-drain rows back into the closed recovery.
 An epoch/scope change invalidates the binding. A global registry-generation
 change is rejected pending explicit owner reconciliation: this API does not
 silently adopt metadata, rebind an old fence, or mandate/refetch old history.
-18.4.3 must supply that controlled reconciliation while preserving unchanged
-old windows and their overlap baselines.
+The 18.4.3 owner now supplies explicit checked reconciliation while preserving
+unchanged old windows and their overlap baselines.
 
 ## Acceptance evidence
 

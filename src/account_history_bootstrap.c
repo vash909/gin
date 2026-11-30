@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "account_history_bootstrap.h"
+#include "account_dispatch_hot.h"
 #include "history_values.h"
 #include <string.h>
 #include <time.h>
@@ -15,6 +16,7 @@ struct boot_destination {
 };
 struct boot_owner {
  const struct gin_account_history_bootstrap_input *in;
+ const struct gin_account_history_bootstrap_owner *owner;
  struct gin_account_history_bootstrap_result result;
  struct boot_destination destinations[BOOT_DEST];
  struct gin_history_page *late[GIN_HISTORY_LIVE_ROWS_MAX];
@@ -41,7 +43,7 @@ static enum gin_history_code boot_check(struct boot_owner *o)
  if(!id || strcmp(id->origin,o->in->credential->origin) ||
     strcmp(id->origin,o->in->http->origin) ||
     strcmp(id->subject_id,o->in->credential->subject_id) ||
-    strcmp(id->subject_name,o->in->credential->subject_name)) return GIN_HISTORY_ROUTE;
+    strcmp(id->subject_name,o->owner?o->owner->scope->topic_subject:o->in->credential->subject_name)) return GIN_HISTORY_ROUTE;
  return GIN_HISTORY_OK;
 }
 /* Owner-only boundary: no Native service/drain recursion or callback I/O. */
@@ -135,12 +137,28 @@ static enum gin_history_code boot_drain(struct boot_owner *o)
    c=boot_reserve(o,i,boot_incoming(d,1),1,!d->done);
    if(c!=GIN_HISTORY_OK) return c;
   }
-  if(gin_account_dispatch_next(o->in->dispatcher,&destination,&record,&page)!=GIN_SESSION_OK) {
+  {struct gin_account_inventory *proposal=NULL;
+   enum gin_session_code dispatched=o->owner?
+    gin_account_dispatch_next_inventory_staged(o->in->dispatcher,&destination,&record,&page,&proposal):
+    gin_account_dispatch_next(o->in->dispatcher,&destination,&record,&page);
+   if(dispatched!=GIN_SESSION_OK) {
    gin_render_record_free(record);gin_history_page_free(page);return GIN_HISTORY_ROUTE;
+   }
+   if(proposal) {
+    c=o->owner->inventory(o->owner->opaque,proposal);
+    gin_render_record_free(record);gin_history_page_free(page);
+    if(c!=GIN_HISTORY_OK) return c;
+    continue;
+   }
   }
   if(!record && !page) continue; /* validated unchanged metadata only */
   c=GIN_HISTORY_UNSUPPORTED;
   if(!page || !record || destination.terminal) goto discard;
+  if(o->owner) {
+   c=o->owner->observe(o->owner->opaque,&destination,page);
+   if(c==GIN_HISTORY_IGNORE) {gin_render_record_free(record);gin_history_page_free(page);continue;}
+   if(c!=GIN_HISTORY_OK) goto discard;
+  }
   for(i=0;i<o->result.destinations;i++) {
    const struct gin_account_destination *x=&o->destinations[i].destination;
    if(x->network_index==destination.network_index && x->window_index==destination.window_index && x->role==destination.role) break;
@@ -186,6 +204,7 @@ static int boot_tick(void *opaque,unsigned *wait)
 {
  struct boot_owner *o=opaque;struct timespec wall;
  enum gin_history_code c=boot_boundary(o,wait);
+ if(c==GIN_HISTORY_OK) c=boot_drain(o);
  if(c==GIN_HISTORY_OK) {
   if(clock_gettime(CLOCK_REALTIME,&wall) || wall.tv_sec<0 || (uint64_t)wall.tv_sec>(uint64_t)INT64_MAX/1000u) c=GIN_HISTORY_INVALID;
   else if(gin_account_receive_service(o->in->receiver,0,(int64_t)wall.tv_sec*1000+wall.tv_nsec/1000000)!=GIN_CONNECT_OK) c=GIN_HISTORY_TRANSPORT;
@@ -203,13 +222,14 @@ static size_t boot_base(const struct gin_history_scope *s)
  return sizeof(struct gin_history_page)+strlen(s->origin)+strlen(s->subject_id)+
   strlen(s->network_slug)+strlen(s->target)+strlen(s->chantypes)+strlen(s->own_nick)+6u;
 }
-struct gin_account_history_bootstrap_result gin_account_history_bootstrap(
- const struct gin_account_history_bootstrap_input *in)
+struct gin_account_history_bootstrap_result gin_account_history_bootstrap_controlled(
+ const struct gin_account_history_bootstrap_input *in,const struct gin_account_history_bootstrap_owner *owner)
 {
  struct boot_owner o;
  size_t nc,wc,i,j;unsigned wait=0;
  struct gin_http_control control={boot_tick,&o,0};
- memset(&o,0,sizeof(o));o.in=in;o.inflight=SIZE_MAX;o.result.code=GIN_HISTORY_INVALID;o.result.incomplete=1;
+ memset(&o,0,sizeof(o));o.in=in;o.owner=owner;o.inflight=SIZE_MAX;o.result.code=GIN_HISTORY_INVALID;o.result.incomplete=1;
+ if(owner && (!owner->scope || !owner->scope->topic_subject || !owner->inventory || !owner->observe)) return o.result;
  if(!in || !in->receiver || !in->dispatcher || !in->output || !in->plan || !in->topology ||
     !in->http || !in->policy || !in->credential || !in->chantypes) return o.result;
  if(!gin_http_origin_valid(in->http->origin) ||
@@ -305,3 +325,6 @@ struct gin_account_history_bootstrap_result gin_account_history_bootstrap(
  for(i=0;i<o.late_count;i++) gin_history_page_free(o.late[i]);
  return o.result;
 }
+struct gin_account_history_bootstrap_result gin_account_history_bootstrap(
+ const struct gin_account_history_bootstrap_input *in)
+{ return gin_account_history_bootstrap_controlled(in,NULL); }

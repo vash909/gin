@@ -71,9 +71,27 @@ enum gin_history_code gin_account_history_handoff_check(struct gin_account_histo
  if(code==GIN_HISTORY_OK&&!gin_history_scope_equal(&scope,
     gin_history_page_scope(gin_history_recovery_view(h->recovery)))) code=GIN_HISTORY_STALE;
  if(code!=GIN_HISTORY_OK){h->failed=code;return code;}
- if(input_ready&&(!gin_account_receive_drained(in->receiver)||gin_account_receive_peek(in->receiver)))
+ if(input_ready&&(gin_account_receive_state(in->receiver)!=GIN_CONNECT_READY||
+    !gin_account_receive_drained(in->receiver)||gin_account_receive_peek(in->receiver)))
   return GIN_HISTORY_IGNORE;
  return GIN_HISTORY_OK;
+}
+enum gin_history_code gin_account_history_handoff_reconcile(struct gin_account_history_handoff *h,
+ const struct gin_account_history_one_input *in,uint64_t previous)
+{
+ struct gin_history_scope scope;enum gin_history_code code;
+ if(!h||!in) return GIN_HISTORY_INVALID;
+ if(h->failed!=GIN_HISTORY_OK) return h->failed;
+ if(previous!=h->generation || previous==UINT64_MAX || in->generation!=previous+1u ||
+    in->root!=h->binding.root || in->sinks!=h->binding.sinks || in->plan!=h->binding.plan ||
+    in->receiver!=h->binding.receiver || in->dispatcher!=h->binding.dispatcher ||
+    in->output!=h->binding.output || in->registry!=h->binding.registry ||
+    in->window_index!=h->binding.window_index) {h->failed=GIN_HISTORY_STALE;return h->failed;}
+ code=gin_account_history_one_current(in,&h->last_ms,&scope);
+ if(code==GIN_HISTORY_OK && !gin_history_scope_equal(&scope,
+    gin_history_page_scope(gin_history_recovery_view(h->recovery)))) code=GIN_HISTORY_STALE;
+ if(code!=GIN_HISTORY_OK) {h->failed=code;return code;}
+ h->generation=in->generation;return GIN_HISTORY_OK;
 }
 void gin_account_history_handoff_free(struct gin_account_history_handoff *h)
 { if(h){gin_history_recovery_free(h->recovery);free(h);} }

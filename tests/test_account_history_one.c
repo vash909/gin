@@ -327,6 +327,42 @@ static void guard(void)
  }
  puts("PASS handoff readiness defers queued work and latches generation/metadata/stop/clock/destination refusal");
 }
+static enum gin_history_code seed_observe(void *opaque,const struct gin_account_destination *dest,
+ const struct gin_history_page *page,int selected)
+{
+ unsigned *calls=opaque;
+ assert(dest->window_index==1&&selected&&gin_history_page_count(page)==1);
+ (*calls)++;return GIN_HISTORY_OK;
+}
+static void seeded(void)
+{
+ int mode;
+ for(mode=0;mode<5;mode++) {
+  struct fixture f;struct gin_account_history_one_result result;
+  const struct gin_history_page *seeds[2];unsigned observed=0;
+  struct gin_account_history_one_live live={seeds,1,seed_observe,&observed};
+  open_fixture(&f,NORMAL);
+  queue_row(&f,mode==2?0:1,mode==1?10:5,"seed");
+  seeds[0]=f.queue[0].page;f.queue[0].page=NULL;f.head=1;
+  if(mode==3){seeds[1]=seeds[0];live.count=2;}
+  if(mode==4)live.count=GIN_HISTORY_LIVE_ROWS_MAX+1u;
+  if(mode==0||mode==3)queue_row(&f,1,30,"observed");
+  result=gin_account_history_one_controlled(&f.input,&live);
+  if(mode==0||mode==3) {
+   const struct gin_history_page *view=gin_history_recovery_view(result.retained);
+   assert(result.code==GIN_HISTORY_OK&&result.appended==4&&observed==1);
+   assert(gin_history_page_row(view,0)->id==5&&gin_history_page_row(view,3)->id==30);
+  } else {
+   assert(result.code==(mode==1?GIN_HISTORY_CONFLICT:GIN_HISTORY_INVALID));
+   assert(!result.appended&&!result.retained&&f.fetches==(mode==1?1u:0u));
+  }
+  /* The owner retains seed ownership through every success/failure unwind. */
+  assert(gin_history_page_row(seeds[0],0)->id==(mode==1?10:5));
+  gin_history_page_free((struct gin_history_page *)seeds[0]);
+  gin_history_recovery_free(result.retained);close_fixture(&f);
+ }
+ puts("PASS borrowed seeded LIVE, duplicate merge, observed selected rows and conflict/scope/count refusal");
+}
 int main(int argc,char **argv)
 {
  enum scenario mode;
@@ -338,4 +374,4 @@ int main(int argc,char **argv)
   rc=fcntl(fd,F_SETLK,&lock);saved=errno;assert(close(fd)==0);
   return rc<0&&(saved==EACCES||saved==EAGAIN)?0:1;
  }
- assert(argc==1);executable=argv[0];alarm(120);for(mode=NORMAL;mode<=TRANSPORT;mode++)run(mode);pressure();guard();return 0;}
+ assert(argc==1);executable=argv[0];alarm(120);for(mode=NORMAL;mode<=TRANSPORT;mode++)run(mode);pressure();guard();seeded();return 0;}

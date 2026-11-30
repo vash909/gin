@@ -38,4 +38,13 @@ const struct gin_topology *gin_account_dispatch_hot_topology(const struct gin_ac
 enum gin_session_code gin_account_dispatch_next_inventory_typed(struct gin_account_dispatch *,
  struct gin_account_destination *,struct gin_render_record **,struct gin_history_page **,
  struct gin_account_inventory **);
+/* Owner-only bounded staging, never output or input admission. Also return a
+ * typed new QUERY row on a CURRENT JOINED source (including the own-nick source)
+ * while that window's separate subscription is pending. The owner must retain
+ * it without output until subscription/history/guard completion. Cold windows,
+ * source identity, epochs, payload/encryption checks and pre-drop typed failure
+ * retain the ordinary rules; no unadmitted channel or arbitrary source passes. */
+enum gin_session_code gin_account_dispatch_next_inventory_staged(struct gin_account_dispatch *,
+ struct gin_account_destination *,struct gin_render_record **,struct gin_history_page **,
+ struct gin_account_inventory **);
 #endif

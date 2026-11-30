@@ -39,6 +39,10 @@ See [foreground runtime](docs/RUNTIME.md) and the
 a shell FIFO writer blocks. REST and Phoenix Channels
 are the connected transport, not direct IRC.
 
+The account executable also supports [dynamic query admission](docs/DYNAMIC_ADMISSION.md)
+through focused history and LIVE output. Attaching new-query input parsers is
+the next roadmap unit; prepared FIFOs alone do not enable sending.
+
 ## Build and test
 
 A C99 compiler, POSIX make and TLS-enabled libcurl >=8.23.0 development

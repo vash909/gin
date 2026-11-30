@@ -26,7 +26,7 @@ int main(int argc,char **argv) {
  struct gin_connect_settings settings={0};struct gin_credential c={0};
  struct gin_topology *b=NULL,*t=NULL;struct gin_account_plan *plan=NULL;
  struct gin_root root=GIN_ROOT_INITIALIZER;struct gin_http_control stop={stop_tick,NULL,0};
- struct gin_account_owner_input input;struct gin_account_owner_result result;int probe;
+ struct gin_account_owner_input input={0};struct gin_account_owner_result result;int probe;
  R(argc==6);alarm(18);statusfd=atoi(argv[4]);stopfd=atoi(argv[5]);
  R((fcntl(statusfd,F_GETFL)&O_NONBLOCK) && (fcntl(stopfd,F_GETFL)&O_NONBLOCK));
  R(strlen(argv[1])<sizeof(c.origin));strcpy(c.origin,argv[1]);strcpy(c.subject_id,"22345678-1234-1234-1234-123456789abc");strcpy(c.subject_name,"Alice");strcpy(c.token,"fixture-token.DO-NOT-LOG");

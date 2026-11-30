@@ -1,0 +1,811 @@
+#!/usr/bin/env python3
+"""Actual account executable: incremental QUERY admission on verified local TLS."""
+import array
+import base64
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import pty
+import signal
+import shlex
+import socket
+import ssl
+import tempfile
+import termios
+import threading
+import time
+import unittest
+from pathlib import Path
+from urllib.parse import quote
+import test_account_cli as legacy
+import test_account_fifo_send as fifo
+import test_account_receive as wire
+import test_http
+from pty_test_support import PtyProcess
+from ws_fixture_frames import server_frame, take_client_frame
+
+ROOT = Path(__file__).resolve().parents[1]
+def prefix_args(value):
+    # Each child uses an isolated cwd. Keep caller-selected log files rooted at
+    # the invoking checkout, preserving one argv item even for paths with spaces.
+    args = shlex.split(value)
+    return ['--log-file=' + str((ROOT / arg[len('--log-file='):]).resolve())
+            if arg.startswith('--log-file=') else arg for arg in args]
+
+
+PREFIX = prefix_args(os.environ.get('GIN_ACCOUNT_DYNAMIC_PREFIX', ''))
+SETUP_PROFILE = os.environ.get('GIN_ACCOUNT_DYNAMIC_SETUP_PROFILE', '')
+if SETUP_PROFILE not in ('', 'instrumented-positive'):
+    raise ValueError('unknown dynamic fixture setup profile')
+USER = 'grappa:user:Alice'
+NETWORK = USER + '/network:one'
+TOPICS = [USER, NETWORK, NETWORK + '/channel:$server',
+          NETWORK + '/channel:peer', NETWORK + '/channel:own1']
+NEW = NETWORK + '/channel:aaron'
+ZULU = NETWORK + '/channel:zulu'
+WS = '/socket/websocket?vsn=2.0.0&client_proto=36'
+BOOT = {'networks': [{'id': 1, 'slug': 'one', 'nick': 'Own1'}],
+        'channels': {'one': []}, 'heads': {}}
+
+
+def inventory(peers):
+    return {'kind': 'query_windows_list', 'windows': {'1': [
+        {'network_id': 1, 'target_nick': peer, 'opened_at': 'opaque'}
+        for peer in peers]}}
+
+
+def path(peer):
+    return '/networks/one/channels/' + quote(peer, safe='') + '/messages?limit=50&after=0'
+
+
+def row(peer, ident):
+    value = {'id': ident, 'server_time': 123, 'network': 'one',
+             'channel': peer, 'kind': 'privmsg', 'sender': 'sender',
+             'body': 'row' + str(ident)}
+    if peer != '$server':
+        value['dm_with'] = peer
+    else:
+        value['kind'] = 'notice'
+    return value
+
+
+def line(ident):
+    return ('[1970-01-01T00:00:00.123Z] privmsg sender="sender" body="row' +
+            str(ident) + '"\n').encode()
+
+
+EXPECTED = [('GET', '/api/config'), ('POST', '/auth/login')]
+EXPECTED += [('GET', p) for p in ['/api/config', '/me', '/boot', '/api/config',
+                                '/me', WS, '/api/config', '/me', WS]]
+for target in ('$server', 'Peer', 'Aaron'):
+    EXPECTED += [('GET', p) for p in ('/api/config', '/me', path(target))]
+
+
+def verified_stop_reset(exc, attempt, target, requested, verified):
+    return (isinstance(exc, ConnectionResetError) and attempt == 2 and target == WS
+            and requested is True and verified is True)
+
+
+class ClosePolicy(unittest.TestCase):
+    def test_only_verified_current_wss_stop_accepts_tcp_reset(self):
+        good = [ConnectionResetError(), 2, WS, True, True]
+        self.assertTrue(verified_stop_reset(*good))
+        for index, value in ((0, ssl.SSLEOFError()), (0, TimeoutError()),
+                             (1, 0), (1, 1), (2, '/auth/login'),
+                             (3, False), (4, False)):
+            args = good[:]
+            args[index] = value
+            self.assertFalse(verified_stop_reset(*args))
+
+
+class DynamicAccount(unittest.TestCase):
+    tls = test_http.HTTPTests.tls
+    lock_available = legacy.CLI.lock_available
+
+    @classmethod
+    def setUpClass(cls):
+        test_http.HTTPTests.setUpClass.__func__(cls)
+
+    @classmethod
+    def tearDownClass(cls):
+        test_http.HTTPTests.tearDownClass.__func__(cls)
+
+    @contextlib.contextmanager
+    def fixture(self, mode='observed'):
+        explicit = mode.startswith('explicit') or mode in ('heartbeat-query', 'cancel-command')
+        targets = ['$server', 'Peer', 'Aaron']
+        if mode in ('equivalent-http', 'changed-http'):
+            targets.append('Aaron')
+        if mode in ('batch', 'generation', 'changed-http'):
+            targets.append('Zulu')
+        expected = EXPECTED[:11]
+        for target in targets:
+            expected += [('GET', p) for p in ('/api/config', '/me', path(target))]
+        with contextlib.closing(socket.socket()) as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(24)
+            listener.settimeout(.05)
+            ctx = self.tls()
+            stop = threading.Event()
+            state = {key: threading.Event() for key in
+                     ('begin', 'joined', 'ack', 'http', 'release', 'late',
+                      'startup', 'startup_release', 'query_sent', 'query_ack',
+                      'extend', 'joined2', 'ack2', 'http2', 'release2',
+                      'metadata', 'http_second', 'heartbeat_ack', 'heartbeat_http',
+                      'heartbeat_query', 'cancelled', 'shutdown_requested',
+                      'shutdown_verified', 'wss_closed')}
+            state.update(records=[], joins=[], errors=[], workers=[], eof=[], ws=0,
+                         queries=[], focused_gets=0, expected=expected)
+
+            def worker(raw):
+                stream = None
+                attempt = 0
+                target = None
+                status = 200
+                try:
+                    raw.settimeout(8)
+                    stream = ctx.wrap_socket(raw, server_side=True)
+                    data = b''
+                    while b'\r\n\r\n' not in data:
+                        block = stream.recv(4096)
+                        assert block, 'header EOF'
+                        data += block
+                        assert len(data) < 16384
+                    head, body = data.split(b'\r\n\r\n', 1)
+                    lines = head.decode().split('\r\n')
+                    method, target, _ = lines[0].split()
+                    headers = dict(x.split(': ', 1) for x in lines[1:])
+                    size = int(headers.get('Content-Length', '0'))
+                    while len(body) < size:
+                        block = stream.recv(4096)
+                        assert block
+                        body += block
+                    assert len(body) == size
+                    state['records'].append((method, target))
+                    assert state['records'] == expected[:len(state['records'])], ('request ledger', state['records'])
+                    if target == WS:
+                        assert method == 'GET' and not body
+                        assert 'Authorization' not in headers
+                        token = base64.b64encode(wire.TOKEN.encode()).decode().rstrip('=')
+                        assert headers['Sec-WebSocket-Protocol'] == 'phoenix,base64url.bearer.phx.' + token
+                        state['ws'] += 1
+                        attempt = state['ws']
+                        assert attempt <= 2
+                        if attempt == 2:
+                            assert state['eof'] == [1]
+                        accept = base64.b64encode(hashlib.sha1((headers['Sec-WebSocket-Key'] +
+                            '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest())
+                        stream.sendall(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n'
+                                       b'Connection: Upgrade\r\nSec-WebSocket-Protocol: phoenix\r\n'
+                                       b'Sec-WebSocket-Accept: ' + accept + b'\r\n\r\n')
+                        buffered = bytearray()
+
+                        def send(frame):
+                            stream.sendall(server_frame(json.dumps(frame).encode()))
+
+                        def message(peer, ident):
+                            send([None, None, NETWORK + '/channel:' + peer.lower(),
+                                  'event', {'kind': 'message', 'message': row(peer, ident)}])
+
+                        topics = [USER] if attempt == 1 else TOPICS
+                        for topic in topics:
+                            frame = None
+                            while frame is None:
+                                frame = take_client_frame(buffered)
+                                if frame is not None:
+                                    break
+                                block = stream.recv(16384)
+                                assert block, 'join EOF'
+                                buffered.extend(block)
+                            assert frame[0] == 1 and frame[1]
+                            jr, ref, got, event, value = json.loads(frame[2])
+                            assert jr == ref and got == topic and event == 'phx_join' and value == {}
+                            state['joins'].append((topic, ref))
+                            if attempt == 2 and mode == 'startup' and topic == TOPICS[-1]:
+                                state['startup'].set()
+                                assert state['startup_release'].wait(8), 'startup ACK release'
+                            send([jr, ref, topic, 'phx_reply', {'status': 'ok',
+                                 'response': {'protocol_version': 40} if topic == USER else {}}])
+                            if attempt == 2 and mode == 'startup' and topic == NETWORK + '/channel:peer':
+                                message('Peer', 5)
+                            if attempt == 2 and mode == 'startup-inventory' and topic == USER:
+                                send([jr, None, USER, 'event', inventory(['Peer', 'Aaron'])])
+                            if attempt == 2 and mode == 'startup-inventory' and topic == TOPICS[-1]:
+                                value = row('Aaron', 15)
+                                value['channel'] = 'Own1'
+                                send([None, None, topic, 'event', {'kind': 'message', 'message': value}])
+                            if attempt == 1:
+                                send([jr, None, USER, 'event', inventory(['Peer'])])
+                        stream.settimeout(.02)
+                        begun = mode == 'startup-inventory'
+                        acknowledged = held = late = extended = held2 = metadata = False
+                        pending = None
+                        pending2 = None
+                        query_pending = None
+                        while not stop.is_set():
+                            if attempt == 2:
+                                if state['begin'].is_set() and not begun and not explicit:
+                                    peers = (['Peer', 'Aaron', 'Zulu'] if mode == 'batch' else
+                                             ['Aaron'] if mode == 'removal' else ['Peer', 'Aaron'])
+                                    send([None, None, USER, 'event', inventory(peers)])
+                                    if mode == 'equivalent-before':
+                                        send([None, None, USER, 'event', inventory(peers)])
+                                    begun = True
+                                if state['extend'].is_set() and not extended:
+                                    send([None, None, USER, 'event', inventory(['Peer', 'Aaron', 'Zulu'])])
+                                    extended = True
+                                if query_pending and state['query_ack'].is_set():
+                                    send([*query_pending, 'phx_reply', {'status': 'ok', 'response': {}}])
+                                    if mode == 'explicit-after':
+                                        send([None, None, USER, 'event', inventory(['Peer', 'Aaron'])])
+                                    query_pending = None
+                                if pending and state['ack'].is_set() and not acknowledged:
+                                    send([*pending, 'phx_reply', {'status': 'error' if mode == 'reject-ack' else 'ok', 'response': {}}])
+                                    if mode == 'encrypted':
+                                        send([None, None, NEW, 'event', {'kind': 'e2e_message'}])
+                                    elif mode != 'reject-ack':
+                                        message('Aaron', 10)
+                                        message('Aaron', 20)
+                                    acknowledged = True
+                                if pending2 and (mode != 'generation' or state['ack2'].is_set()):
+                                    send([*pending2, 'phx_reply', {'status': 'ok', 'response': {}}])
+                                    message('Zulu', 10)
+                                    message('Zulu', 20)
+                                    pending2 = None
+                                if state['http'].is_set() and not held:
+                                    message('Peer', 30)
+                                    held = True
+                                if state['metadata'].is_set() and not metadata:
+                                    message('Aaron', 25)
+                                    peers = ['Peer', 'Aaron', 'Zulu'] if mode == 'changed-http' else ['Peer', 'Aaron']
+                                    send([None, None, USER, 'event', inventory(peers)])
+                                    message('Aaron', 999)
+                                    metadata = True
+                                if state['http2'].is_set() and not held2:
+                                    message('Aaron', 10)
+                                    message('Aaron', 26 if mode == 'generation' else 25)
+                                    message('Zulu', 30)
+                                    message('Peer', 36 if mode == 'generation' else 35)
+                                    held2 = True
+                                if state['late'].is_set() and not late:
+                                    if mode == 'late-conflict':
+                                        value = row('Aaron', 10)
+                                        value['body'] = 'conflicting LIVE'
+                                        send([None, None, NEW, 'event', {'kind': 'message', 'message': value}])
+                                    else:
+                                        message('Aaron', 10)
+                                        message('Aaron', 40)
+                                        message('Peer', 40)
+                                    if mode in ('batch', 'generation', 'changed-http'):
+                                        message('Zulu', 10)
+                                        message('Zulu', 40)
+                                    late = True
+                            frame = take_client_frame(buffered)
+                            if frame is None:
+                                try:
+                                    block = stream.recv(16384)
+                                except socket.timeout:
+                                    continue
+                                if not block:
+                                    assert not buffered
+                                    state['eof'].append(attempt)
+                                    if attempt == 2:
+                                        state['wss_closed'].set()
+                                    return
+                                buffered.extend(block)
+                                continue
+                            opcode, final, payload = frame
+                            assert final
+                            if opcode == 8:
+                                continue
+                            assert opcode == 1
+                            jr, ref, topic, event, value = json.loads(payload)
+                            if event == 'open_query_window':
+                                assert explicit and topic == USER
+                                assert value == {'network_id': 1, 'target_nick': 'Aaron'}
+                                assert not state['queries']
+                                state['queries'].append([jr, ref, topic, event, value])
+                                query_pending = [jr, ref, topic]
+                                message('Peer', 11)
+                                if mode in ('explicit-before', 'heartbeat-query'):
+                                    send([None, None, USER, 'event', inventory(['Peer', 'Aaron'])])
+                                state['query_sent'].set()
+                                continue
+                            if topic == ZULU:
+                                assert mode in ('batch', 'generation', 'changed-http')
+                                assert attempt == 2 and jr == ref and event == 'phx_join' and value == {}
+                                assert not pending2
+                                pending2 = [jr, ref, topic]
+                                state['joins'].append((topic, ref))
+                                if mode == 'generation':
+                                    message('Aaron', 10)
+                                    message('Aaron', 25)
+                                    message('Peer', 35)
+                                state['joined2'].set()
+                            elif topic == NEW:
+                                assert attempt == 2 and not pending
+                                assert jr == ref and event == 'phx_join' and value == {}
+                                pending = [jr, ref, topic]
+                                state['joins'].append((topic, ref))
+                                message('Peer', 20)
+                                if mode == 'lifecycle-pre-ack':
+                                    send([None, None, USER, 'event', {'kind': 'joined', 'network': 'one',
+                                          'channel': 'Aaron', 'state': 'joined'}])
+                                if mode == 'pre-ack-live':
+                                    value = row('Aaron', 15)
+                                    value['channel'] = 'Own1'
+                                    send([None, None, NETWORK + '/channel:own1', 'event',
+                                          {'kind': 'message', 'message': value}])
+                                state['joined'].set()
+                            else:
+                                assert topic == 'phoenix' and event == 'heartbeat' and value == {}
+                                send([None, ref, topic, 'phx_reply', {'status': 'ok', 'response': {}}])
+                                if query_pending:
+                                    state['heartbeat_query'].set()
+                                if pending and not acknowledged:
+                                    state['heartbeat_ack'].set()
+                                if state['http'].is_set() and not state['release'].is_set():
+                                    state['heartbeat_http'].set()
+                    else:
+                        if target == '/auth/login':
+                            assert method == 'POST' and 'Authorization' not in headers
+                            assert json.loads(body) == {'identifier': 'SyntheticUser', 'password': 'HiddenSentinel'}
+                            value = {'token': wire.TOKEN, 'subject': wire.ME}
+                        else:
+                            assert method == 'GET' and not body
+                            if target == '/api/config':
+                                assert 'Authorization' not in headers
+                                value = {'server': 'grappa', 'protocol_version': 40, 'min_protocol_version': 3}
+                            else:
+                                assert headers['Authorization'] == 'Bearer ' + wire.TOKEN
+                                if target == '/me':
+                                    value = wire.ME
+                                elif target == '/boot':
+                                    value = BOOT
+                                else:
+                                    peer = next(p for p in ('$server', 'Peer', 'Aaron', 'Zulu') if path(p) == target)
+                                    value = [] if peer == '$server' else [row(peer, 10)]
+                                    if peer == 'Aaron':
+                                        state['focused_gets'] += 1
+                                        state['http'].set()
+                                        if mode in ('equivalent-http', 'changed-http'):
+                                            if state['focused_gets'] == 1:
+                                                deadline = time.monotonic() + 8
+                                                while not state['http_second'].wait(.02):
+                                                    if stop.is_set():
+                                                        return
+                                                    assert time.monotonic() < deadline, 'cancelled focus did not unwind'
+                                                assert state['focused_gets'] == 2, 'missing successor request proof'
+                                                try:
+                                                    closed = stream.recv(1)
+                                                except (ConnectionResetError, ssl.SSLEOFError):
+                                                    closed = b''
+                                                assert closed == b'', 'first focused request not closed'
+                                                return
+                                            state['http_second'].set()
+                                        assert state['release'].wait(8), 'focused HTTP release'
+                                        if mode == 'cancel-http':
+                                            assert state['cancelled'].is_set(), 'client cancellation not observed'
+                                            try:
+                                                closed = stream.recv(1)
+                                            except (ConnectionResetError, ssl.SSLEOFError):
+                                                closed = b''
+                                            assert closed == b'', 'cancelled focused HTTP retained'
+                                            return
+                                        if mode == 'http-failure':
+                                            status = 503
+                                            value = {'error': 'synthetic history failure'}
+                                        if mode == 'rest-conflict':
+                                            value[0]['body'] = 'conflicting REST'
+                                    if peer == 'Zulu':
+                                        state['http2'].set()
+                                        assert state['release2'].wait(8), 'second focused HTTP release'
+                        payload = json.dumps(value).encode()
+                        stream.sendall(('HTTP/1.1 ' + str(status) + ' Fixture\r\n').encode() + b'Connection: close\r\nContent-Length: ' +
+                                       str(len(payload)).encode() + b'\r\n\r\n' + payload)
+                except BaseException as exc:
+                    # A heartbeat reply can race an independently reaped,
+                    # successful SIGTERM stop. Only this current WSS close
+                    # variant is allowed after parent validation; all unrelated
+                    # resets, unconfirmed stops and timeouts remain failures.
+                    closing = (isinstance(exc, ConnectionResetError) and attempt == 2 and
+                               target == WS and state['shutdown_requested'].is_set())
+                    verified = closing and state['shutdown_verified'].wait(3)
+                    if verified_stop_reset(exc, attempt, target,
+                                           state['shutdown_requested'].is_set(), bool(verified)):
+                        state['eof'].append(attempt)
+                        state['wss_closed'].set()
+                    else:
+                        state['errors'].append(type(exc).__name__ + ': ' + str(exc))
+                finally:
+                    if stream is not None:
+                        stream.close()
+                    raw.close()
+
+            def accept_loop():
+                while not stop.is_set():
+                    try:
+                        raw, _ = listener.accept()
+                    except socket.timeout:
+                        continue
+                    if len(state['workers']) >= len(expected):
+                        raw.close()
+                        state['errors'].append('request admission cap exceeded')
+                        return
+                    thread = threading.Thread(target=worker, args=(raw,))
+                    state['workers'].append(thread)
+                    thread.start()
+
+            acceptor = threading.Thread(target=accept_loop)
+            acceptor.start()
+            try:
+                yield state, 'https://127.0.0.1:' + str(listener.getsockname()[1])
+            finally:
+                stop.set()
+                state['ack'].set()
+                state['release'].set()
+                state['startup_release'].set()
+                state['query_ack'].set()
+                state['release2'].set()
+                state['ack2'].set()
+                acceptor.join(2)
+                assert not acceptor.is_alive()
+                deadline = time.monotonic() + 8
+                for worker_thread in state['workers']:
+                    worker_thread.join(max(0, deadline - time.monotonic()))
+                    assert not worker_thread.is_alive(), 'worker leak'
+                assert not state['errors'], state['errors']
+
+    def test_observed_query_admission_preserves_old_service_and_live_fence(self):
+        self.run_admission('observed')
+
+    def test_cold_join_interleaving_retains_live_for_bootstrap(self):
+        self.run_admission('startup')
+
+    def test_inventory_and_new_live_during_cold_bootstrap_are_retained(self):
+        self.run_admission('startup-inventory')
+
+    def test_new_query_own_nick_live_before_subscription_ack(self):
+        self.run_admission('pre-ack-live')
+
+    def test_explicit_query_inventory_before_operation_ack(self):
+        self.run_admission('explicit-before')
+
+    def test_explicit_query_inventory_after_operation_ack(self):
+        self.run_admission('explicit-after')
+
+    def test_multiple_additions_capture_early_live_for_each_query(self):
+        self.run_admission('batch')
+
+    def test_later_generation_preserves_old_query_fence_and_descriptors(self):
+        self.run_admission('generation')
+
+    def test_same_generation_metadata_before_subscription(self):
+        self.run_admission('equivalent-before')
+
+    def test_same_generation_metadata_during_focused_http_retains_live(self):
+        self.run_admission('equivalent-http')
+
+    def test_changed_generation_during_focused_http_retains_live(self):
+        self.run_admission('changed-http')
+
+    def test_owner_heartbeat_during_held_subscription_and_http(self):
+        self.run_admission('heartbeat')
+
+    def test_owner_heartbeat_services_pending_query_receipt(self):
+        self.run_admission('heartbeat-query')
+
+    def test_dynamic_admission_failures_preserve_committed_old_window(self):
+        for mode in ('unsafe-path', 'removal', 'reject-ack', 'encrypted',
+                     'lifecycle-pre-ack', 'http-failure', 'rest-conflict',
+                     'unsafe-output', 'late-conflict', 'cancel-ack', 'cancel-http', 'cancel-command'):
+            with self.subTest(mode=mode):
+                self.run_failure(mode)
+
+    def run_failure(self, mode):
+        with tempfile.TemporaryDirectory(prefix='gin-dynamic-fault-', dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            master, slave = pty.openpty()
+            before = termios.tcgetattr(slave)
+            collector = fifo.PTYTranscript(master)
+            status_r, status_w = os.pipe()
+            for fd in (status_r, status_w):
+                fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) | os.O_NONBLOCK)
+            proc = None
+            try:
+                with self.fixture(mode) as (state, origin):
+                    observed = mode == 'cancel-command'
+                    binary = ROOT / ('.build/gin_account_admission_observer' if observed or SETUP_PROFILE else '.build/gin')
+                    env = dict(os.environ, GIN_ADMISSION_STATUS_FD=str(status_w), GIN_ADMISSION_COMMAND_STOP='1')
+                    proc = PtyProcess(PREFIX + [str(binary), origin, 'SyntheticUser',
+                                       '-d', str(root), '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp,
+                                       env=env, pass_fds=(status_w,) if observed or SETUP_PROFILE else ())
+                    prompted = False
+
+                    def until(predicate):
+                        nonlocal prompted
+                        deadline = time.monotonic() + (30 if PREFIX else 5)
+                        while time.monotonic() < deadline:
+                            if not prompted and b'Password: ' in collector.data:
+                                self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+                                os.write(master, b'HiddenSentinel\n')
+                                prompted = True
+                            if predicate():
+                                return True
+                            if proc.poll() is not None:
+                                return False
+                            time.sleep(.01)
+                        return False
+
+                    old = root / 'one/@peer/out'
+                    new = root / 'one/@aaron/out'
+                    expected_old = line(10)
+                    expected_new = b''
+                    try:
+                        self.assertTrue(until(lambda: old.exists() and old.read_bytes() == expected_old),
+                                        'cold history: requests=' + repr(state['records']) + ' exit=' + repr(proc.poll()))
+                        identity = (old.stat().st_dev, old.stat().st_ino)
+                        if mode == 'unsafe-path':
+                            (new.parent).symlink_to(old.parent, target_is_directory=True)
+                        self.assertFalse(self.lock_available(root))
+                        state['begin'].set()
+                        if mode == 'cancel-command':
+                            fd = os.open(root / 'one/in', os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                            try:
+                                self.assertEqual(os.write(fd, b'/query Aaron\n'), 13)
+                            finally:
+                                os.close(fd)
+                        if mode not in ('unsafe-path', 'removal', 'cancel-command'):
+                            self.assertTrue(until(state['joined'].is_set), 'new subscription absent')
+                            expected_old += line(20)
+                            self.assertTrue(until(lambda: old.read_bytes() == expected_old), 'old LIVE before failure')
+                            if mode == 'unsafe-output':
+                                new.chmod(0o644)
+                            if mode == 'cancel-ack':
+                                proc.send_signal(signal.SIGTERM)
+                            elif mode != 'lifecycle-pre-ack':
+                                state['ack'].set()
+                                if mode not in ('reject-ack', 'encrypted'):
+                                    self.assertTrue(until(state['http'].is_set), 'focused HTTP absent')
+                                    expected_old += line(30)
+                                    self.assertTrue(until(lambda: old.read_bytes() == expected_old), 'old LIVE during HTTP')
+                                    self.assertFalse(self.lock_available(root))
+                                    if mode == 'cancel-http':
+                                        proc.send_signal(signal.SIGTERM)
+                                    else:
+                                        state['release'].set()
+                                        if mode == 'late-conflict':
+                                            expected_new = line(10) + line(20)
+                                            self.assertTrue(until(lambda: new.read_bytes() == expected_new), 'handoff baseline absent')
+                                            state['late'].set()
+                        proc.wait(timeout=10 if PREFIX else 5)
+                        self.assertEqual(proc.returncode, 0 if mode.startswith('cancel') else 1, bytes(collector.data))
+                        if mode == 'cancel-http':
+                            state['cancelled'].set()
+                        state['release'].set()
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+                            proc.wait(timeout=3)
+                        state['release'].set()
+                    self.assertEqual(old.read_bytes(), expected_old)
+                    self.assertEqual((old.stat().st_dev, old.stat().st_ino), identity)
+                    self.assertTrue(self.lock_available(root))
+                    if mode == 'unsafe-path':
+                        self.assertTrue(new.parent.is_symlink())
+                        self.assertEqual(os.readlink(new.parent), str(old.parent))
+                    elif mode in ('removal', 'cancel-command'):
+                        self.assertFalse(new.parent.exists())
+                    else:
+                        self.assertEqual(new.read_bytes(), expected_new)
+                        if not expected_new:
+                            self.assertFalse((new.parent / '.gin.checkpoint').exists())
+                    focused = [('GET', path('Aaron'))] if mode in ('http-failure', 'rest-conflict', 'unsafe-output', 'late-conflict', 'cancel-http') else []
+                    self.assertEqual([record for record in state['records'] if record[1] == path('Aaron')], focused)
+                    self.assertEqual(state['ws'], 2, 'admission failure reconnected or replayed')
+                    if observed:
+                        status = os.read(status_r, 4096).split()
+                        self.assertEqual(status[1], b'0')
+                        self.assertEqual(status[8], b'1')
+                        self.assertEqual(status[13:16], [b'0', b'0', b'1'])
+                        self.assertFalse(state['queries'], 'unsubmitted command created a Native operation')
+                    self.assertEqual(termios.tcgetattr(slave), before)
+                    for secret in (wire.TOKEN.encode(), b'HiddenSentinel'):
+                        self.assertNotIn(secret, collector.data)
+            finally:
+                if proc is not None:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=3)
+                    proc.close()
+                collector.finish()
+                os.close(master)
+                os.close(slave)
+                os.close(status_r)
+                os.close(status_w)
+
+    def run_admission(self, mode):
+        with tempfile.TemporaryDirectory(prefix='gin-dynamic-', dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            master, slave = pty.openpty()
+            before = termios.tcgetattr(slave)
+            collector = fifo.PTYTranscript(master)
+            status_r, status_w = os.pipe()
+            for fd in (status_r, status_w):
+                fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) | os.O_NONBLOCK)
+            proc = None
+            pending_input = None
+            old_input = None
+            try:
+                with self.fixture(mode) as (state, origin):
+                    observed = mode.startswith('heartbeat')
+                    binary = ROOT / ('.build/gin_account_admission_observer' if observed or SETUP_PROFILE else '.build/gin')
+                    env = dict(os.environ, GIN_ADMISSION_STATUS_FD=str(status_w))
+                    if observed:
+                        env['GIN_ADMISSION_HEARTBEAT_TEST'] = '1'
+                    proc = PtyProcess(PREFIX + [str(binary), origin, 'SyntheticUser',
+                                       '-d', str(root), '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp,
+                                       env=env, pass_fds=(status_w,) if observed or SETUP_PROFILE else ())
+                    prompted = False
+
+                    def until(predicate, seconds=30 if PREFIX else 5):
+                        nonlocal prompted
+                        deadline = time.monotonic() + seconds
+                        while time.monotonic() < deadline:
+                            if not prompted and b'Password: ' in collector.data:
+                                self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+                                os.write(master, b'HiddenSentinel\n')
+                                prompted = True
+                            if predicate():
+                                return True
+                            if proc.poll() is not None:
+                                return False
+                            time.sleep(.01)
+                        return False
+
+                    old = root / 'one/@peer/out'
+                    new = root / 'one/@aaron/out'
+                    try:
+                        old_base = (line(5) if mode == 'startup' else b'') + line(10)
+                        new_base = line(10) + (line(15) if mode in ('pre-ack-live', 'startup-inventory') else b'') + line(20)
+                        if mode == 'startup':
+                            self.assertTrue(until(state['startup'].is_set), 'cold JOIN gate absent')
+                            deadline = time.monotonic() + .2
+                            while time.monotonic() < deadline:
+                                self.assertIsNone(proc.poll(), 'queued cold LIVE terminated startup')
+                                time.sleep(.01)
+                            state['startup_release'].set()
+                        self.assertTrue(until(lambda: old.exists() and old.read_bytes().startswith(old_base)),
+                                        'cold history: requests=' + repr(state['records']) + ' exit=' + repr(proc.poll()))
+                        old_identity = (old.stat().st_dev, old.stat().st_ino)
+                        self.assertFalse(self.lock_available(root))
+                        if mode == 'generation':
+                            old_input = os.open(old.parent / 'in', os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
+                            self.assertEqual(os.write(old_input, b'/unsupp'), 7)
+                            def consumed_old_input():
+                                pending = array.array('i', [0])
+                                fcntl.ioctl(old_input, termios.FIONREAD, pending, True)
+                                return pending[0] == 0
+                            self.assertTrue(until(consumed_old_input), 'old parser did not retain partial record')
+                        state['begin'].set()
+                        if mode.startswith('explicit') or mode == 'heartbeat-query':
+                            fd = os.open(root / 'one/in', os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                            try:
+                                self.assertEqual(os.write(fd, b'/query Aaron\n'), 13)
+                            finally:
+                                os.close(fd)
+                            self.assertTrue(until(state['query_sent'].is_set), 'query operation absent')
+                            old_base += line(11)
+                            self.assertTrue(until(lambda: old.read_bytes() == old_base), 'old LIVE stalled during query operation')
+                            if mode == 'heartbeat-query':
+                                self.assertTrue(until(state['heartbeat_query'].is_set), 'pending QUERY blocked heartbeats')
+                            state['query_ack'].set()
+                        self.assertTrue(until(state['joined'].is_set), 'dynamic owner did not subscribe the new QUERY')
+                        self.assertTrue(until(lambda: old.read_bytes() == old_base + line(20)), 'old LIVE stalled before ACK')
+                        self.assertNotIn(('GET', path('Aaron')), state['records'])
+                        self.assertTrue(not new.exists() or not new.read_bytes(), 'history exposed before ACK')
+                        if mode == 'observed':
+                            pending_input = os.open(new.parent / 'in', os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
+                            self.assertEqual(os.write(pending_input, b'pending-line\n'), 13)
+                            waiting = array.array('i', [0])
+                            fcntl.ioctl(pending_input, termios.FIONREAD, waiting, True)
+                            self.assertEqual(waiting[0], 13, 'new input consumed before subscription ACK')
+                        if observed:
+                            self.assertTrue(until(state['heartbeat_ack'].is_set), 'subscription blocked heartbeats')
+                        state['ack'].set()
+                        self.assertTrue(until(state['http'].is_set), 'new focused HTTP absent')
+                        self.assertTrue(until(lambda: old.read_bytes() == old_base + line(20) + line(30)), 'old LIVE stalled during HTTP')
+                        self.assertEqual(new.read_bytes(), b'')
+                        self.assertFalse(self.lock_available(root))
+                        if observed:
+                            self.assertTrue(until(state['heartbeat_http'].is_set), 'HTTP blocked heartbeats')
+                        if mode in ('equivalent-http', 'changed-http'):
+                            state['metadata'].set()
+                            self.assertTrue(until(state['http_second'].is_set), 'pending metadata not reconciled')
+                            self.assertEqual(new.read_bytes(), b'')
+                            new_base = line(10) + line(20) + line(25) + line(999)
+                        state['release'].set()
+                        self.assertTrue(until(lambda: new.read_bytes().startswith(new_base)), 'REST/LIVE recovery not committed')
+                        if mode == 'generation':
+                            new_identity = (new.stat().st_dev, new.stat().st_ino)
+                            state['extend'].set()
+                            self.assertTrue(until(state['joined2'].is_set), 'second-generation subscription absent')
+                            self.assertTrue(until(lambda: new.read_bytes() == new_base + line(25)), 'old fence stalled while new source joined')
+                            self.assertNotIn(('GET', path('Zulu')), state['records'])
+                            state['ack2'].set()
+                        if mode in ('batch', 'generation', 'changed-http'):
+                            self.assertTrue(until(state['http2'].is_set), 'second focused scope absent')
+                            if mode == 'generation':
+                                new_base += line(25) + line(26)
+                            elif mode == 'batch':
+                                new_base += line(25)
+                            self.assertTrue(until(lambda: new.read_bytes() == new_base), 'old new-query fence failed during next HTTP')
+                            self.assertEqual((root / 'one/@zulu/out').read_bytes(), b'')
+                            state['release2'].set()
+                            self.assertTrue(until(lambda: (root / 'one/@zulu/out').read_bytes() == line(10) + line(20) + line(30)))
+                            if mode == 'generation':
+                                self.assertEqual((new.stat().st_dev, new.stat().st_ino), new_identity)
+                        state['late'].set()
+                        if mode == 'generation':
+                            # Rebuilding the old parser would turn this suffix
+                            # into SEND, violating the exact no-mutation ledger.
+                            self.assertEqual(os.write(old_input, b'orted\n'), 6)
+                            self.assertTrue(until(consumed_old_input), 'old partial parser did not resume')
+                        self.assertTrue(until(lambda: new.read_bytes() == new_base + line(40)), 'post-return LIVE overlap fence')
+                        self.assertTrue(until(lambda: old.read_bytes().endswith(line(40))))
+                        self.assertEqual((old.stat().st_dev, old.stat().st_ino), old_identity)
+                        if mode in ('batch', 'generation', 'changed-http'):
+                            self.assertTrue(until(lambda: (root / 'one/@zulu/out').read_bytes() == line(10) + line(20) + line(30) + line(40)))
+                        self.assertEqual(state['records'], state['expected'])
+                        self.assertEqual([topic for topic, ref in state['joins']], [USER] + TOPICS + [NEW] +
+                                         ([ZULU] if mode in ('batch', 'generation', 'changed-http') else []))
+                        self.assertIsNone(proc.poll())
+                        if pending_input is not None:
+                            waiting = array.array('i', [0])
+                            fcntl.ioctl(pending_input, termios.FIONREAD, waiting, True)
+                            self.assertEqual(waiting[0], 13, '18.4.3 must not enable the 18.4.4 parser')
+                    finally:
+                        state['release'].set()
+                        if proc.poll() is None:
+                            state['shutdown_requested'].set()
+                            proc.send_signal(signal.SIGTERM)
+                        proc.wait(timeout=5)
+                    self.assertEqual(proc.returncode, 0, bytes(collector.data))
+                    if observed:
+                        status = os.read(status_r, 4096).split()
+                        self.assertEqual(status[:13], [b'D', b'0', b'5', b'1', b'1', b'1', b'0',
+                                                       b'0', b'1', b'0', b'0', b'0', b'1'])
+                        self.assertEqual(status[13:15], [b'1', b'3'] if mode == 'heartbeat-query' else [b'0', b'0'])
+                        self.assertEqual(status[15:], [b'0'])
+                    state['shutdown_verified'].set()
+                    self.assertTrue(state['wss_closed'].wait(3), 'current WSS close not observed')
+                    self.assertEqual(state['eof'], [1, 2])
+                    self.assertTrue(self.lock_available(root))
+                    self.assertFalse((root / '.gin.credentials').exists())
+                    for secret in (wire.TOKEN.encode(), b'HiddenSentinel'):
+                        self.assertNotIn(secret, collector.data)
+                        for file in root.rglob('*'):
+                            if file.is_file():
+                                self.assertNotIn(secret, file.read_bytes())
+                    self.assertEqual(termios.tcgetattr(slave), before)
+            finally:
+                if proc is not None:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=3)
+                    proc.close()
+                collector.finish()
+                if pending_input is not None:
+                    os.close(pending_input)
+                if old_input is not None:
+                    os.close(old_input)
+                os.close(master)
+                os.close(slave)
+                os.close(status_r)
+                os.close(status_w)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
