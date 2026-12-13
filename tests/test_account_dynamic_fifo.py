@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""Production account FIFO routing after guarded dynamic QUERY admission."""
+import array
+import contextlib
+import fcntl
+import json
+import os
+import pty
+import signal
+import tempfile
+import termios
+import threading
+import time
+import unittest
+from pathlib import Path
+import test_account_dynamic as dynamic
+import test_account_fifo_send as fifo
+import test_http
+from pty_test_support import PtyProcess
+
+ROOT = dynamic.ROOT
+
+
+class DynamicFIFO(unittest.TestCase):
+    fixture = dynamic.DynamicAccount.fixture
+    tls = dynamic.DynamicAccount.tls
+    lock_available = dynamic.DynamicAccount.lock_available
+
+    @classmethod
+    def setUpClass(cls):
+        test_http.HTTPTests.setUpClass.__func__(cls)
+
+    @classmethod
+    def tearDownClass(cls):
+        test_http.HTTPTests.tearDownClass.__func__(cls)
+
+    @contextlib.contextmanager
+    def client(self, operations=(), channels=(), mode=None, observed=False, query_gate=False):
+        with tempfile.TemporaryDirectory(prefix='gin-fifo-life-', dir=ROOT / '.build') as tmp:
+            root = Path(tmp) / 'irc'
+            master, slave = pty.openpty()
+            before = termios.tcgetattr(slave)
+            transcript = fifo.PTYTranscript(master)
+            process = None
+            status_r, status_w = os.pipe()
+            for fd in (status_r, status_w):
+                fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) | os.O_NONBLOCK)
+            descriptors = []
+            gate_r = None
+            if query_gate:
+                gate_r, gate_w = os.pipe()
+                fcntl.fcntl(gate_r, fcntl.F_SETFL, fcntl.fcntl(gate_r, fcntl.F_GETFL) | os.O_NONBLOCK)
+                descriptors += [gate_r, gate_w]
+            try:
+                with self.fixture(mode or ('lifecycle' if channels else 'fifo'), operations, channels) as (state, origin):
+                    binary = ROOT / ('.build/gin_account_admission_observer' if observed or dynamic.SETUP_PROFILE else '.build/gin')
+                    env = dict(os.environ, GIN_ADMISSION_STATUS_FD=str(status_w))
+                    if observed: env['GIN_ADMISSION_OPERATIONS'] = '1'
+                    passed = (status_w,) if observed or dynamic.SETUP_PROFILE else ()
+                    if query_gate:
+                        env['GIN_ADMISSION_QUERY_GATE_FD'] = str(gate_r)
+                        passed += (gate_r,)
+                    process = PtyProcess(dynamic.PREFIX + [str(binary), origin, 'SyntheticUser',
+                        '-d', str(root), '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp,
+                        env=env, pass_fds=passed)
+                    state['receipts'] = bytearray()
+                    state['terminal'] = transcript.data
+                    prompted = False
+                    def collect():
+                        try: state['receipts'].extend(os.read(status_r, 4096))
+                        except BlockingIOError: pass
+                    def until(predicate):
+                        nonlocal prompted
+                        deadline = time.monotonic() + (30 if dynamic.PREFIX else 5)
+                        while time.monotonic() < deadline:
+                            collect()
+                            if not prompted and b'Password: ' in transcript.data:
+                                os.write(master, b'HiddenSentinel\n')
+                                prompted = True
+                            if predicate(): return True
+                            if process.poll() is not None: return False
+                            time.sleep(.01)
+                        return False
+                    def write(relative, data):
+                        descriptor = os.open(root / relative, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
+                        descriptors.append(descriptor)
+                        self.assertEqual(os.write(descriptor, data), len(data))
+                        return descriptor
+                    self.assertTrue(until(lambda: (root / 'one/@peer/out').exists() and
+                        (root / 'one/@peer/out').read_bytes() == dynamic.line(10)))
+                    yield root, state, process, until, write
+                    if process.poll() is None:
+                        state['shutdown_requested'].set()
+                        process.send_signal(signal.SIGTERM)
+                    process.wait(timeout=5)
+                    if process.returncode == 0:
+                        state['shutdown_verified'].set()
+                        self.assertTrue(state['wss_closed'].wait(3))
+                    collect()
+                    self.assertTrue(self.lock_available(root))
+                    self.assertEqual(termios.tcgetattr(slave), before)
+                    for secret in (b'HiddenSentinel', dynamic.wire.TOKEN.encode()):
+                        self.assertNotIn(secret, transcript.data)
+            finally:
+                if process is not None:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=3)
+                    process.close()
+                transcript.finish()
+                for descriptor in descriptors: os.close(descriptor)
+                os.close(master)
+                os.close(slave)
+                os.close(status_r)
+                os.close(status_w)
+
+    @staticmethod
+    def event(fixture_state, kind, **fields):
+        fixture_state['events'].put_nowait([None, None, dynamic.USER, 'event', {'kind': kind, **fields}])
+
+    def test_revoked_channel_preserves_old_service_and_buffers_until_joined(self):
+        operations = [
+            {'method': 'POST', 'target': '/networks/one/channels/Peer/messages', 'body': {'body': 'unrelated'}},
+            {'method': 'POST', 'target': '/networks/one/channels/%23old/messages', 'body': {'body': 'after-rejoin'}},
+        ]
+        with self.client(operations, ('#old',)) as (root, state, process, until, write):
+            old = root / 'one/#old/out'
+            prefix = old.read_bytes()
+            identity = (old.stat().st_dev, old.stat().st_ino)
+            self.event(state, 'kicked', network='one', channel='#old', state='kicked', by='operator', reason='fixture')
+            self.assertTrue(until(lambda: old.read_bytes() != prefix), 'lifecycle record not appended')
+            blocked = write('one/#old/in', b'after-rejoin\n')
+            write('one/@peer/in', b'unrelated\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set),
+                            'semantic RED: channel revocation stopped unrelated account service')
+            pending = array.array('i', [0])
+            fcntl.ioctl(blocked, termios.FIONREAD, pending, True)
+            self.assertEqual(pending[0], 13, 'revoked input was consumed')
+            state['operation_release'][0].set()
+            self.event(state, 'joined', network='one', channel='#old', state='joined')
+            self.assertTrue(until(state['operation_entered'][1].is_set))
+            state['operation_release'][1].set()
+            self.assertEqual(state['records'], state['expected'])
+            self.assertEqual((old.stat().st_dev, old.stat().st_ino), identity)
+            self.assertIsNone(process.poll())
+
+    def admit(self, root, state, until):
+        state['begin'].set()
+        self.assertTrue(until(state['joined'].is_set))
+        state['ack'].set()
+        self.assertTrue(until(state['http'].is_set))
+        state['release'].set()
+        self.assertTrue(until(lambda: (root / 'one/@aaron/out').read_bytes() ==
+                                  dynamic.line(10) + dynamic.line(20)))
+
+    def test_new_window_closed_commands_and_literal_slash_keep_actual_receipts(self):
+        operations = [
+            {'method': 'POST', 'target': '/networks/one/channels/Aaron/messages', 'body': {'body': '/join #Fake'}},
+            {'method': 'POST', 'target': '/networks/one/channels', 'body': {'name': '#Temporary'}},
+            {'method': 'DELETE', 'target': '/networks/one/channels/%23Temporary', 'body': None},
+        ]
+        with self.client(operations, observed=True) as (root, state, process, until, write):
+            self.admit(root, state, until)
+            write('one/@aaron/in', b'//join #Fake\n/join #Temporary\n/part #Temporary\n')
+            for i, receipt in enumerate((b'S 1 0 2 202 1\n', b'J 2 0 1 202 1\n', b'P 3 0 1 202 1\n')):
+                self.assertTrue(until(state['operation_entered'][i].is_set))
+                self.assertEqual(len(state['operations']), i + 1)
+                state['operation_release'][i].set()
+                self.assertTrue(until(lambda: receipt in state['receipts']))
+            self.assertFalse((root / 'one/#Temporary').exists(), '202 acceptance projected membership')
+            self.assertEqual(state['records'], state['expected'])
+        self.assertIn(b'L 0 0 ', state['receipts'])
+
+    def test_new_query_fifo_query_waits_for_receipt_inventory_and_second_history(self):
+        operations = [{'method': 'POST', 'target': '/networks/one/channels/Aaron/messages',
+                       'body': {'body': 'following-on-aaron'}}]
+        with self.client(operations, mode='fifo-query', observed=True) as (root, state, process, until, write):
+            self.admit(root, state, until)
+            write('one/@aaron/in', b'/query Zulu\nfollowing-on-aaron\n')
+            self.assertTrue(until(state['query_sent'].is_set))
+            self.assertEqual(state['operations'], [])
+            self.assertFalse((root / 'one/@zulu/out').exists() and (root / 'one/@zulu/out').read_bytes())
+            state['query_ack'].set()
+            self.assertTrue(until(state['http2'].is_set))
+            self.assertEqual(state['operations'], [])
+            self.assertTrue(until(lambda: b'Q 1 0 3 0 1\n' in state['receipts']))
+            state['release_second_live'].set()
+            # WSS wire order puts Zulu LIVE10/20/30 before Peer35. Observe
+            # actual old output while REST is held, proving those selected rows
+            # were processed before releasing the recovery response. An input
+            # readiness guard alone cannot prove a server-wide receive cut.
+            self.assertTrue(until(lambda: (root / 'one/@peer/out').read_bytes().endswith(dynamic.line(35))),
+                            'old output did not confirm selected LIVE before REST release')
+            state['release2'].set()
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            self.assertEqual((root / 'one/@zulu/out').read_bytes(), dynamic.line(10) + dynamic.line(20) + dynamic.line(30))
+            state['operation_release'][0].set()
+            self.assertTrue(until(lambda: b'S 2 0 2 202 1\n' in state['receipts']))
+            self.assertEqual(state['records'], state['expected'])
+
+    def test_part_acceptance_suspends_until_authoritative_joined(self):
+        operations = [
+            {'method': 'DELETE', 'target': '/networks/one/channels/%23old', 'body': None},
+            {'method': 'POST', 'target': '/networks/one/channels', 'body': {'name': '#old'}},
+            {'method': 'POST', 'target': '/networks/one/channels/%23old/messages', 'body': {'body': 'after-rejoin'}},
+        ]
+        with self.client(operations, ('#old',), observed=True) as (root, state, process, until, write):
+            write('one/in', b'/part #old\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            blocked = write('one/#old/in', b'after-rejoin\n')
+            old = root / 'one/#old/out'
+            before_joined = old.read_bytes()
+            self.event(state, 'joined', network='one', channel='#old', state='joined')
+            self.assertTrue(until(lambda: old.read_bytes() != before_joined), 'early JOINED not serviced during PART')
+            state['operation_release'][0].set()
+            self.assertTrue(until(lambda: b'P 1 0 1 202 1\n' in state['receipts']))
+            write('one/in', b'/join #old\n')
+            self.assertTrue(until(state['operation_entered'][1].is_set))
+            waiting = array.array('i', [0])
+            fcntl.ioctl(blocked, termios.FIONREAD, waiting, True)
+            self.assertEqual(waiting[0], 13, 'PART acceptance left input authorized')
+            state['operation_release'][1].set()
+            self.assertTrue(until(lambda: b'J 2 0 1 202 1\n' in state['receipts']))
+            fcntl.ioctl(blocked, termios.FIONREAD, waiting, True)
+            self.assertEqual(waiting[0], 13, 'JOIN 202 was mistaken for membership')
+            self.event(state, 'joined', network='one', channel='#old', state='joined')
+            self.assertTrue(until(state['operation_entered'][2].is_set))
+            state['operation_release'][2].set()
+            self.assertTrue(until(lambda: b'S 3 0 2 202 1\n' in state['receipts']))
+
+    def test_native_busy_unsubmitted_query_is_cancelled_on_source_revocation(self):
+        operations = [
+            {'method': 'POST', 'target': '/networks/one/channels/Peer/messages', 'body': {'body': 'unrelated'}},
+            {'method': 'POST', 'target': '/networks/one/channels/%23old/messages', 'body': {'body': 'resumed'}},
+        ]
+        # A nonblocking private gate returns BUSY before any Native admission;
+        # real authenticated WSS continues while the owner retains command/ID.
+        with self.client(operations, ('#old',), observed=True, query_gate=True) as (root, state, process, until, write):
+            write('one/#old/in', b'/query Aaron\n')
+            self.assertTrue(until(lambda: b'B 1 3 0 0 0\n' in state['receipts']))
+            self.event(state, 'kicked', network='one', channel='#old', state='kicked')
+            write('one/@peer/in', b'unrelated\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            state['operation_release'][0].set()
+            self.assertTrue(until(lambda: b'S 2 0 2 202 1\n' in state['receipts']))
+            self.event(state, 'joined', network='one', channel='#old', state='joined')
+            write('one/#old/in', b'resumed\n')
+            self.assertTrue(until(state['operation_entered'][1].is_set))
+            state['operation_release'][1].set()
+            self.assertTrue(until(lambda: b'S 3 0 2 202 1\n' in state['receipts']))
+            self.assertEqual(state['queries'], [], 'cancelled unsubmitted QUERY replayed')
+        self.assertIn(b'U 1 4 0 0 0\n', state['receipts'])
+        returned = next(line.split() for line in state['receipts'].splitlines() if line.startswith(b'D '))
+        self.assertEqual(returned[13:16], [b'0', b'0', b'1'])
+
+    def test_partial_wss_revocation_defers_every_parser_until_current_authority(self):
+        operations = [
+            {'method': 'POST', 'target': '/networks/one/channels/Peer/messages', 'body': {'body': 'unrelated'}},
+            {'method': 'POST', 'target': '/networks/one/channels/%23old/messages', 'body': {'body': 'after-rejoin'}},
+        ]
+        with self.client(operations, ('#old',)) as (root, state, process, until, write):
+            payload = json.dumps([None, None, dynamic.USER, 'event',
+                {'kind': 'kicked', 'network': 'one', 'channel': '#old', 'state': 'kicked'}]).encode()
+            split = len(payload) // 2
+            sent, completed = threading.Event(), threading.Event()
+            state['events'].put_nowait((payload[:split], 1, False, sent))
+            self.assertTrue(sent.wait(3))
+            time.sleep(.1)
+            blocked = write('one/#old/in', b'after-rejoin\n')
+            peer = write('one/@peer/in', b'unrelated\n')
+            network = write('one/in', b'\n')
+            deadline = time.monotonic() + .2
+            while time.monotonic() < deadline:
+                for descriptor, count in ((blocked, 13), (peer, 10), (network, 1)):
+                    pending = array.array('i', [0])
+                    fcntl.ioctl(descriptor, termios.FIONREAD, pending, True)
+                    self.assertEqual(pending[0], count, 'partial WSS metadata bypassed input guard')
+                self.assertEqual(state['operations'], [])
+                self.assertIsNone(process.poll())
+                time.sleep(.01)
+            state['events'].put_nowait((payload[split:], 0, True, completed))
+            self.assertTrue(completed.wait(3))
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            pending = array.array('i', [0])
+            fcntl.ioctl(blocked, termios.FIONREAD, pending, True)
+            self.assertEqual(pending[0], 13, 'freshly revoked window consumed input')
+            state['operation_release'][0].set()
+            self.event(state, 'joined', network='one', channel='#old', state='joined')
+            self.assertTrue(until(state['operation_entered'][1].is_set))
+            state['operation_release'][1].set()
+
+    def test_channel_revocation_during_focused_history_keeps_new_query_usable(self):
+        operations = [{'method': 'POST', 'target': '/networks/one/channels/Aaron/messages',
+                       'body': {'body': 'new-after-recovery'}}]
+        with self.client(operations, ('#old',), mode='fifo') as (root, state, process, until, write):
+            old = root / 'one/#old/out'
+            prefix = old.read_bytes()
+            state['begin'].set()
+            self.assertTrue(until(state['joined'].is_set))
+            state['ack'].set()
+            self.assertTrue(until(state['http'].is_set))
+            self.event(state, 'kicked', network='one', channel='#old', state='kicked')
+            self.assertTrue(until(lambda: old.read_bytes() != prefix),
+                            'semantic RED: unrelated lifecycle aborts focused new-query history')
+            state['release'].set()
+            self.assertTrue(until(lambda: (root / 'one/@aaron/out').read_bytes() == dynamic.line(10) + dynamic.line(20)))
+            write('one/@aaron/in', b'new-after-recovery\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            state['operation_release'][0].set()
+            self.assertIsNone(process.poll())
+
+    def test_cold_lifecycle_survives_bootstrap_without_grant_from_subscription_ack(self):
+        operations = [
+            {'method': 'POST', 'target': '/networks/one/channels/Peer/messages', 'body': {'body': 'unrelated'}},
+            {'method': 'POST', 'target': '/networks/one/channels/%23old/messages', 'body': {'body': 'after-rejoin'}},
+        ]
+        with self.client(operations, ('#old',), mode='cold-kicked') as (root, state, process, until, write):
+            self.assertIn(b'kicked', (root / 'one/#old/out').read_bytes())
+            blocked = write('one/#old/in', b'after-rejoin\n')
+            write('one/@peer/in', b'unrelated\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            pending = array.array('i', [0])
+            fcntl.ioctl(blocked, termios.FIONREAD, pending, True)
+            self.assertEqual(pending[0], 13)
+            state['operation_release'][0].set()
+            self.event(state, 'joined', network='one', channel='#old', state='joined')
+            self.assertTrue(until(state['operation_entered'][1].is_set))
+            state['operation_release'][1].set()
+
+    def test_revocation_aborts_held_send_without_replay_and_keeps_other_windows(self):
+        operations = [
+            {'method': 'POST', 'target': '/networks/one/channels/%23old/messages', 'body': {'body': 'uncertain-first'}},
+            {'method': 'POST', 'target': '/networks/one/channels/Peer/messages', 'body': {'body': 'unrelated'}},
+            {'method': 'POST', 'target': '/networks/one/channels/%23old/messages', 'body': {'body': 'queued-next'}},
+        ]
+        with self.client(operations, ('#old',), observed=True) as (root, state, process, until, write):
+            write('one/#old/in', b'uncertain-first\nqueued-next\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            self.event(state, 'kicked', network='one', channel='#old', state='kicked')
+            self.assertTrue(until(lambda: any(line.startswith(b'S 1 ') for line in state['receipts'].splitlines())))
+            first = next(line.split() for line in state['receipts'].splitlines() if line.startswith(b'S 1 '))
+            self.assertEqual(first[3], b'4', 'lost actual uncertain SEND outcome')
+            self.assertEqual(first[5], b'1')
+            state['operation_cancelled'][0].set()
+            state['operation_release'][0].set()
+            write('one/@peer/in', b'unrelated\n')
+            self.assertTrue(until(state['operation_entered'][1].is_set))
+            state['operation_release'][1].set()
+            self.assertTrue(until(lambda: b'S 2 0 2 202 1\n' in state['receipts']))
+            self.event(state, 'joined', network='one', channel='#old', state='joined')
+            self.assertTrue(until(state['operation_entered'][2].is_set))
+            state['operation_release'][2].set()
+            self.assertTrue(until(lambda: b'S 3 0 2 202 1\n' in state['receipts']))
+            self.assertEqual(state['records'], state['expected'])
+
+    def test_inventory_during_held_send_prevents_following_descriptor_input(self):
+        operations = [{'method': 'POST', 'target': '/networks/one/channels/Aaron/messages',
+                       'body': {'body': 'uncertain'}}]
+        with self.client(operations, observed=True) as (root, state, process, until, write):
+            self.admit(root, state, until)
+            write('one/@aaron/in', b'uncertain\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            following = write('one/@peer/in', b'following-sentinel\n')
+            self.event(state, 'query_windows_list', windows={'1': []})
+            self.assertEqual(process.wait(timeout=5), 1)
+            state['operation_cancelled'][0].set()
+            state['operation_release'][0].set()
+            pending = array.array('i', [0])
+            fcntl.ioctl(following, termios.FIONREAD, pending, True)
+            self.assertEqual(pending[0], 19, 'following FIFO bypassed unaccepted inventory')
+            self.assertEqual(state['records'], state['expected'])
+            self.assertEqual((root / 'one/@aaron/out').read_bytes(), dynamic.line(10) + dynamic.line(20))
+
+    def test_unsupported_topology_and_wrong_lifecycle_source_fail_explicitly(self):
+        for kind in ('channels_changed', 'network_detached', 'unknown-channel', 'wrong-source'):
+            with self.subTest(kind=kind), self.client(channels=('#old',)) as (root, state, process, until, write):
+                old = (root / 'one/#old/out').read_bytes()
+                if kind in ('unknown-channel', 'wrong-source'):
+                    frame = [None, None, dynamic.USER if kind == 'unknown-channel' else dynamic.NETWORK + '/channel:#old',
+                             'event', {'kind': 'joined', 'network': 'one', 'channel': '#new' if kind == 'unknown-channel' else '#old', 'state': 'joined'}]
+                    state['events'].put_nowait(frame)
+                else:
+                    self.event(state, kind, network='one')
+                self.assertEqual(process.wait(timeout=5), 1)
+                self.assertEqual((root / 'one/#old/out').read_bytes(), old)
+                self.assertEqual(state['operations'], [])
+                self.assertFalse((root / 'one/#new').exists())
+
+    def test_invalid_or_unsupported_fifo_record_fails_without_mutation(self):
+        for relative, data in (('one/@peer/in', b'/who\n'),
+                               ('one/@peer/in', b'bad\x00record\n'),
+                               ('one/in', b'no-default-send\n')):
+            with self.subTest(relative=relative, data=data), self.client(channels=('#old',)) as (root, state, process, until, write):
+                prefix = (root / 'one/@peer/out').read_bytes()
+                write(relative, data)
+                self.assertEqual(process.wait(timeout=2), 1)
+                self.assertEqual((root / 'one/@peer/out').read_bytes(), prefix)
+                self.assertEqual(state['operations'], [])
+            self.assertIn(b'unsupported or invalid account FIFO record', state['terminal'])
+
+    def test_new_fifo_waits_for_history_then_sends_while_old_window_works(self):
+        operations = [
+            {'method': 'POST', 'target': '/networks/one/channels/Aaron/messages', 'body': {'body': 'new-window'}},
+            {'method': 'POST', 'target': '/networks/one/channels/Peer/messages', 'body': {'body': 'old-window'}},
+        ]
+        with self.client(operations) as (root, state, process, until, write):
+            old = root / 'one/@peer/out'
+            new = root / 'one/@aaron/out'
+            identity = (old.stat().st_dev, old.stat().st_ino)
+            old_input = write('one/@peer/in', b'old-')
+            def partial_consumed():
+                pending = array.array('i', [0])
+                fcntl.ioctl(old_input, termios.FIONREAD, pending, True)
+                return pending[0] == 0
+            self.assertTrue(until(partial_consumed), 'old parser did not retain partial input')
+            state['begin'].set()
+            self.assertTrue(until(state['joined'].is_set))
+            descriptor = write('one/@aaron/in', b'new-window\n')
+            state['ack'].set()
+            self.assertTrue(until(state['http'].is_set))
+            waiting = array.array('i', [0])
+            fcntl.ioctl(descriptor, termios.FIONREAD, waiting, True)
+            self.assertEqual(waiting[0], 11, 'new FIFO consumed during recovery')
+            self.assertEqual(state['operations'], [])
+            state['release'].set()
+            self.assertTrue(until(lambda: new.read_bytes() == dynamic.line(10) + dynamic.line(20)))
+            self.assertTrue(until(state['operation_entered'][0].is_set),
+                            'semantic RED: admitted new QUERY FIFO never reaches SEND')
+            self.assertEqual(os.write(old_input, b'window\n'), 7)
+            state['late'].set()
+            self.assertTrue(until(lambda: old.read_bytes().endswith(dynamic.line(40))))
+            self.assertEqual(len(state['operations']), 1, 'following input bypassed held SEND')
+            self.assertFalse(self.lock_available(root))
+            state['operation_release'][0].set()
+            self.assertTrue(until(state['operation_entered'][1].is_set))
+            state['operation_release'][1].set()
+            self.assertEqual((old.stat().st_dev, old.stat().st_ino), identity)
+            self.assertEqual(state['records'], state['expected'])
+            self.assertIsNone(process.poll())
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

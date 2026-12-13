@@ -8,6 +8,13 @@ Control arguments do not change the selected destination or create local windows
 on acceptance alone. Selected PART reports its outcome and ends the owner.
 `gin run` remains a local-only reader. Local FIFO/HTTPS/WSS fixtures claim no
 live Grappa interoperability or recipient delivery.
+
+The separate [account owner](DYNAMIC_FIFO.md) routes these controls from its
+network and admitted window FIFOs. A window uses its registry network;
+acceptance alone creates no window or membership. Known-channel PART suspends
+input through its result and requires a later authenticated JOINED. Unsupported
+or malformed account input fails explicitly after releasing its held root.
+The selected-window `connect` policy described here otherwise stays separate.
 The upstream reference is the retained
 `87daa4cca9b41fbd6c5f93cb40d6848193f425f9` protocol snapshot and its pinned
 [ChannelsController](https://github.com/vjt/grappa-irc/blob/87daa4cca9b41fbd6c5f93cb40d6848193f425f9/lib/grappa_web/controllers/channels_controller.ex),

@@ -123,6 +123,7 @@ static enum gin_history_code boot_drain(struct boot_owner *o)
   struct gin_account_destination destination;
   struct gin_render_record *record=NULL;
   struct gin_history_page *page=NULL;
+  struct gin_account_window_change change={SIZE_MAX,GIN_ACCOUNT_WINDOW_UNCHANGED};
   struct boot_destination *d;
   const struct gin_history_row *row;
   size_t i,j;int seen=0,known=0;
@@ -139,7 +140,7 @@ static enum gin_history_code boot_drain(struct boot_owner *o)
   }
   {struct gin_account_inventory *proposal=NULL;
    enum gin_session_code dispatched=o->owner?
-    gin_account_dispatch_next_inventory_staged(o->in->dispatcher,&destination,&record,&page,&proposal):
+    gin_account_dispatch_next_inventory_lifecycle(o->in->dispatcher,&destination,&record,&page,&proposal,&change):
     gin_account_dispatch_next(o->in->dispatcher,&destination,&record,&page);
    if(dispatched!=GIN_SESSION_OK) {
    gin_render_record_free(record);gin_history_page_free(page);return GIN_HISTORY_ROUTE;
@@ -152,6 +153,22 @@ static enum gin_history_code boot_drain(struct boot_owner *o)
    }
   }
   if(!record && !page) continue; /* validated unchanged metadata only */
+  if(change.window_index!=SIZE_MAX) {
+   c=GIN_HISTORY_ROUTE;
+   for(i=0;i<o->result.destinations;i++) {
+    const struct gin_account_destination *x=&o->destinations[i].destination;
+    if(x->network_index==destination.network_index && x->window_index==destination.window_index && x->role==destination.role)break;
+   }
+   if(i==o->result.destinations || !record || page || destination.terminal || destination.role!=GIN_RENDER_CHANNEL)goto discard;
+   c=o->owner->lifecycle(o->owner->opaque,&destination,&change);
+   if(c==GIN_HISTORY_OK) {
+    struct gin_account_output_result r=gin_account_output_append(o->in->output,&destination,record,o->destinations[i].anchor);
+    o->result.cleanup_failed|=r.cleanup_failed|r.checkpoint.cleanup_failed;
+    c=r.code==GIN_CHECKPOINT_OK?GIN_HISTORY_OK:GIN_HISTORY_REMOTE;
+    if(c==GIN_HISTORY_OK)o->result.appended++;
+   }
+   goto discard;
+  }
   c=GIN_HISTORY_UNSUPPORTED;
   if(!page || !record || destination.terminal) goto discard;
   if(o->owner) {
@@ -229,7 +246,7 @@ struct gin_account_history_bootstrap_result gin_account_history_bootstrap_contro
  size_t nc,wc,i,j;unsigned wait=0;
  struct gin_http_control control={boot_tick,&o,0};
  memset(&o,0,sizeof(o));o.in=in;o.owner=owner;o.inflight=SIZE_MAX;o.result.code=GIN_HISTORY_INVALID;o.result.incomplete=1;
- if(owner && (!owner->scope || !owner->scope->topic_subject || !owner->inventory || !owner->observe)) return o.result;
+ if(owner && (!owner->scope || !owner->scope->topic_subject || !owner->inventory || !owner->observe || !owner->lifecycle)) return o.result;
  if(!in || !in->receiver || !in->dispatcher || !in->output || !in->plan || !in->topology ||
     !in->http || !in->policy || !in->credential || !in->chantypes) return o.result;
  if(!gin_http_origin_valid(in->http->origin) ||

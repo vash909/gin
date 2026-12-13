@@ -37,6 +37,21 @@ candidate integrates heartbeat, finite reconnect, bounded history and automatic
 restart checkpoints; qualification is pending, not shipped 18.4 completion.
 E2EE remains deferred; this is not a beta. Live Grappa
 interoperability is unqualified.
+.SS Account invocation
+.B gin SERVER USER
+.RB [ \-d " ROOT"]
+.RB [ \-a " CA_FILE"]
+starts the development account owner with a hidden terminal password prompt
+and an in-memory bearer. TLS verification remains mandatory. Network FIFOs
+accept explicit /join, /part and /query controls; admitted window FIFOs also
+accept plaintext messages and // literal slash escaping. New query input waits
+for authoritative inventory, subscription and focused history. Known channel
+lifecycle can suspend/resume input while unrelated windows continue.
+JOIN/PART acceptance is not membership or delivery. Unsupported or malformed
+account FIFO records terminate with exit 1 and a payload-free diagnostic after
+root release. No admitted operation is retried and no outgoing local echo is
+written. New channel projection, topology replacement and account reconnect
+remain unsupported; existing logs and descriptors are preserved on failure.
 .SH COMMANDS
 .TP
 .B \-\-help

@@ -24,7 +24,7 @@ int gin_account_cli(int argc, char **argv)
     size_t installed = 0, i, length;
     const char *root_path = "./irc", *ca = NULL;
     int root_seen = 0, ca_seen = 0, result = 1, initialized = 0, quarantined = 0;
-    int diagnostic_failed = 0;
+    int diagnostic_failed = 0, input_failed = 0;
     char origin[GIN_SESSION_ORIGIN_MAX + 1u];
     struct gin_credential credential = {0};
     struct gin_connect_settings settings = {0};
@@ -113,6 +113,7 @@ int gin_account_cli(int argc, char **argv)
     input.stop = &stop;
     owner = gin_account_owner_run_fifo(&input).owner;
     quarantined = owner.quarantined;
+    input_failed = owner.code == GIN_ACCOUNT_OWNER_INPUT;
     result = owner.code == GIN_ACCOUNT_OWNER_OK ? 0 : 1;
 cleanup:
     if (root.rootfd >= 0 && gin_root_release(&root) != 0) result = 1;
@@ -126,7 +127,8 @@ cleanup:
     }
     if (sigprocmask(SIG_SETMASK, &original, NULL) != 0) result = 1;
 no_policy:
-    if (result && !diagnostic_failed) fputs("gin: account receive tracer failed\n", stderr);
+    if (result && !diagnostic_failed) fputs(input_failed ?
+        "gin: unsupported or invalid account FIFO record\n" : "gin: account receive tracer failed\n", stderr);
     return result;
 invalid:
     fputs("gin: invalid account arguments; use --help\n", stderr);

@@ -10,8 +10,10 @@ No live Grappa interoperability is claimed.
 The separate account executable now composes
 [serialized additive query admission](DYNAMIC_ADMISSION.md): stable registry
 slots, subscription ACKs, resource preparation, focused history and guarded
-LIVE handoff. Old windows remain serviced. New-query input parser attachment
-and account-wide reconnect/lifecycle qualification remain later roadmap units.
+LIVE handoff. [Dynamic FIFO routing and lifecycle](DYNAMIC_FIFO.md) attach new
+query parsers at that boundary, preserve old buffers and apply channel input
+suspension/resumption without stopping unrelated windows. Account-wide
+reconnect/restart qualification remains a later roadmap unit.
 
 ## Scope and project boundary
 

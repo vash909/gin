@@ -39,9 +39,11 @@ See [foreground runtime](docs/RUNTIME.md) and the
 a shell FIFO writer blocks. REST and Phoenix Channels
 are the connected transport, not direct IRC.
 
-The account executable also supports [dynamic query admission](docs/DYNAMIC_ADMISSION.md)
-through focused history and LIVE output. Attaching new-query input parsers is
-the next roadmap unit; prepared FIFOs alone do not enable sending.
+The account executable supports [dynamic query admission](docs/DYNAMIC_ADMISSION.md)
+and [guarded FIFO routing/lifecycle](docs/DYNAMIC_FIFO.md). New-query input
+becomes eligible after focused history and LIVE handoff; prepared FIFOs alone
+do not enable sending. Existing channel lifecycle can suspend/resume input
+while unrelated windows continue.
 
 ## Build and test
 

@@ -106,6 +106,7 @@ static enum gin_history_code one_drain(struct one_owner *o)
   struct gin_render_record *record=NULL;
   struct gin_history_page *page=NULL;
   struct gin_account_inventory *pending=NULL;
+  struct gin_account_window_change change={SIZE_MAX,GIN_ACCOUNT_WINDOW_UNCHANGED};
   const struct gin_history_row *row;
   size_t i,j,incoming=0;unsigned wait=0;
   enum gin_history_code c=one_boundary(o,&wait);
@@ -118,7 +119,9 @@ static enum gin_history_code one_drain(struct one_owner *o)
   }
   c=one_reserve(o,incoming,1,1);
   if(c!=GIN_HISTORY_OK) return c;
-  if(gin_account_dispatch_next_inventory_typed(o->in->dispatcher,&destination,&record,&page,&pending)!=GIN_SESSION_OK) {
+  if((o->live && o->live->lifecycle?
+      gin_account_dispatch_next_inventory_lifecycle(o->in->dispatcher,&destination,&record,&page,&pending,&change):
+      gin_account_dispatch_next_inventory_typed(o->in->dispatcher,&destination,&record,&page,&pending))!=GIN_SESSION_OK) {
    gin_render_record_free(record);gin_history_page_free(page);return GIN_HISTORY_ROUTE;
   }
   if(pending) {
@@ -129,12 +132,23 @@ static enum gin_history_code one_drain(struct one_owner *o)
   }
   if(!record && !page) continue;
   c=GIN_HISTORY_UNSUPPORTED;
-  if(!record || !page || destination.terminal) goto discard;
+  if(!record || (!page && change.window_index==SIZE_MAX) || destination.terminal) goto discard;
   for(i=0;i<o->count;i++) {
    const struct gin_account_destination *d=&o->destinations[i].destination;
    if(d->network_index==destination.network_index && d->window_index==destination.window_index && d->role==destination.role) break;
   }
   c=GIN_HISTORY_ROUTE;
+  if(change.window_index!=SIZE_MAX) {
+   if(i==o->count || destination.role!=GIN_RENDER_CHANNEL || page)goto discard;
+   c=o->live->lifecycle(o->live->opaque,&destination,&change);
+   if(c!=GIN_HISTORY_OK)goto discard;
+   o->result.output_attempted=1;
+   o->result.output=gin_account_output_append(o->in->output,&destination,record,o->destinations[i].anchor);
+   o->result.cleanup_failed|=o->result.output.cleanup_failed|o->result.output.checkpoint.cleanup_failed;
+   c=o->result.output.code==GIN_CHECKPOINT_OK?GIN_HISTORY_OK:GIN_HISTORY_REMOTE;
+   if(c==GIN_HISTORY_OK)o->result.old_appended++;
+   goto discard;
+  }
   if(i==o->count || gin_history_page_source(page)!=GIN_HISTORY_LIVE || gin_history_page_count(page)!=1 ||
      !gin_history_scope_equal(&o->destinations[i].scope,gin_history_page_scope(page))) goto discard;
   row=gin_history_page_row(page,0);

@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import pty
+import queue
 import signal
 import shlex
 import socket
@@ -64,9 +65,9 @@ def row(peer, ident):
     value = {'id': ident, 'server_time': 123, 'network': 'one',
              'channel': peer, 'kind': 'privmsg', 'sender': 'sender',
              'body': 'row' + str(ident)}
-    if peer != '$server':
+    if peer != '$server' and not peer.startswith('#'):
         value['dm_with'] = peer
-    else:
+    elif peer == '$server':
         value['kind'] = 'notice'
     return value
 
@@ -88,7 +89,23 @@ def verified_stop_reset(exc, attempt, target, requested, verified):
             and requested is True and verified is True)
 
 
+def cancelled_operation_eof(exc, method, target, expected, verified):
+    # Only the read proving a previously cancelled exact mutation closed.
+    return (verified is True and method == expected['method'] and target == expected['target']
+            and method in ('POST', 'DELETE')
+            and isinstance(exc, (ConnectionResetError, ssl.SSLEOFError, BrokenPipeError)))
+
+
 class ClosePolicy(unittest.TestCase):
+    def test_cancelled_mutation_close_requires_exact_route_and_parent_proof(self):
+        expected = {'method': 'POST', 'target': '/networks/one/channels/Aaron/messages'}
+        for exc in (ConnectionResetError(), ssl.SSLEOFError(), BrokenPipeError()):
+            self.assertTrue(cancelled_operation_eof(exc, 'POST', expected['target'], expected, True))
+            self.assertFalse(cancelled_operation_eof(exc, 'POST', expected['target'], expected, False))
+            self.assertFalse(cancelled_operation_eof(exc, 'GET', expected['target'], expected, True))
+            self.assertFalse(cancelled_operation_eof(exc, 'POST', '/auth/login', expected, True))
+        self.assertFalse(cancelled_operation_eof(TimeoutError(), 'POST', expected['target'], expected, True))
+
     def test_only_verified_current_wss_stop_accepts_tcp_reset(self):
         good = [ConnectionResetError(), 2, WS, True, True]
         self.assertTrue(verified_stop_reset(*good))
@@ -113,16 +130,23 @@ class DynamicAccount(unittest.TestCase):
         test_http.HTTPTests.tearDownClass.__func__(cls)
 
     @contextlib.contextmanager
-    def fixture(self, mode='observed'):
-        explicit = mode.startswith('explicit') or mode in ('heartbeat-query', 'cancel-command')
-        targets = ['$server', 'Peer', 'Aaron']
+    def fixture(self, mode='observed', operations=(), channels=()):
+        explicit = mode.startswith('explicit') or mode in ('heartbeat-query', 'cancel-command', 'fifo-query')
+        targets = ['$server', *channels, 'Peer', 'Aaron']
+        if mode in ('lifecycle', 'cold-kicked'):
+            targets.remove('Aaron')
+        runtime_topics = TOPICS[:3] + [NETWORK + '/channel:' + c.lower() for c in channels] + TOPICS[3:]
+        boot = dict(BOOT, channels={'one': [{'name': c, 'joined': True, 'source': 'joined'} for c in channels]})
         if mode in ('equivalent-http', 'changed-http'):
             targets.append('Aaron')
-        if mode in ('batch', 'generation', 'changed-http'):
+        if mode in ('batch', 'generation', 'changed-http', 'fifo-query'):
             targets.append('Zulu')
         expected = EXPECTED[:11]
         for target in targets:
             expected += [('GET', p) for p in ('/api/config', '/me', path(target))]
+        for operation in operations:
+            expected += [('GET', '/api/config'), ('GET', '/me'),
+                         (operation['method'], operation['target'])]
         with contextlib.closing(socket.socket()) as listener:
             listener.bind(('127.0.0.1', 0))
             listener.listen(24)
@@ -134,16 +158,23 @@ class DynamicAccount(unittest.TestCase):
                       'startup', 'startup_release', 'query_sent', 'query_ack',
                       'extend', 'joined2', 'ack2', 'http2', 'release2',
                       'metadata', 'http_second', 'heartbeat_ack', 'heartbeat_http',
+                      'release_second_live',
                       'heartbeat_query', 'cancelled', 'shutdown_requested',
                       'shutdown_verified', 'wss_closed')}
             state.update(records=[], joins=[], errors=[], workers=[], eof=[], ws=0,
                          queries=[], focused_gets=0, expected=expected)
+            state['events'] = queue.Queue(maxsize=32)
+            state['operations'] = []
+            state['operation_entered'] = [threading.Event() for _ in operations]
+            state['operation_release'] = [threading.Event() for _ in operations]
+            state['operation_cancelled'] = [threading.Event() for _ in operations]
 
             def worker(raw):
                 stream = None
                 attempt = 0
                 target = None
                 status = 200
+                phase = 'tls'
                 try:
                     raw.settimeout(8)
                     stream = ctx.wrap_socket(raw, server_side=True)
@@ -156,6 +187,7 @@ class DynamicAccount(unittest.TestCase):
                     head, body = data.split(b'\r\n\r\n', 1)
                     lines = head.decode().split('\r\n')
                     method, target, _ = lines[0].split()
+                    phase = 'request'
                     headers = dict(x.split(': ', 1) for x in lines[1:])
                     size = int(headers.get('Content-Length', '0'))
                     while len(body) < size:
@@ -166,6 +198,7 @@ class DynamicAccount(unittest.TestCase):
                     state['records'].append((method, target))
                     assert state['records'] == expected[:len(state['records'])], ('request ledger', state['records'])
                     if target == WS:
+                        phase = 'wss'
                         assert method == 'GET' and not body
                         assert 'Authorization' not in headers
                         token = base64.b64encode(wire.TOKEN.encode()).decode().rstrip('=')
@@ -189,7 +222,7 @@ class DynamicAccount(unittest.TestCase):
                             send([None, None, NETWORK + '/channel:' + peer.lower(),
                                   'event', {'kind': 'message', 'message': row(peer, ident)}])
 
-                        topics = [USER] if attempt == 1 else TOPICS
+                        topics = [USER] if attempt == 1 else runtime_topics
                         for topic in topics:
                             frame = None
                             while frame is None:
@@ -208,6 +241,9 @@ class DynamicAccount(unittest.TestCase):
                                 assert state['startup_release'].wait(8), 'startup ACK release'
                             send([jr, ref, topic, 'phx_reply', {'status': 'ok',
                                  'response': {'protocol_version': 40} if topic == USER else {}}])
+                            if attempt == 2 and mode == 'cold-kicked' and topic == USER:
+                                send([jr, None, USER, 'event', {'kind': 'kicked', 'network': 'one',
+                                      'channel': '#old', 'state': 'kicked'}])
                             if attempt == 2 and mode == 'startup' and topic == NETWORK + '/channel:peer':
                                 message('Peer', 5)
                             if attempt == 2 and mode == 'startup-inventory' and topic == USER:
@@ -226,7 +262,18 @@ class DynamicAccount(unittest.TestCase):
                         query_pending = None
                         while not stop.is_set():
                             if attempt == 2:
-                                if state['begin'].is_set() and not begun and not explicit:
+                                for _ in range(16):
+                                    try:
+                                        event = state['events'].get_nowait()
+                                    except queue.Empty:
+                                        break
+                                    if isinstance(event, tuple):
+                                        payload, opcode, final, sent = event
+                                        stream.sendall(server_frame(payload, opcode, final))
+                                        sent.set()
+                                    else:
+                                        send(event)
+                                if state['begin'].is_set() and not begun and (not explicit or mode == 'fifo-query'):
                                     peers = (['Peer', 'Aaron', 'Zulu'] if mode == 'batch' else
                                              ['Aaron'] if mode == 'removal' else ['Peer', 'Aaron'])
                                     send([None, None, USER, 'event', inventory(peers)])
@@ -263,7 +310,8 @@ class DynamicAccount(unittest.TestCase):
                                     send([None, None, USER, 'event', inventory(peers)])
                                     message('Aaron', 999)
                                     metadata = True
-                                if state['http2'].is_set() and not held2:
+                                if (state['http2'].is_set() and not held2 and
+                                        (mode != 'fifo-query' or state['release_second_live'].is_set())):
                                     message('Aaron', 10)
                                     message('Aaron', 26 if mode == 'generation' else 25)
                                     message('Zulu', 30)
@@ -304,17 +352,17 @@ class DynamicAccount(unittest.TestCase):
                             jr, ref, topic, event, value = json.loads(payload)
                             if event == 'open_query_window':
                                 assert explicit and topic == USER
-                                assert value == {'network_id': 1, 'target_nick': 'Aaron'}
+                                assert value == {'network_id': 1, 'target_nick': 'Zulu' if mode == 'fifo-query' else 'Aaron'}
                                 assert not state['queries']
                                 state['queries'].append([jr, ref, topic, event, value])
                                 query_pending = [jr, ref, topic]
                                 message('Peer', 11)
-                                if mode in ('explicit-before', 'heartbeat-query'):
-                                    send([None, None, USER, 'event', inventory(['Peer', 'Aaron'])])
+                                if mode in ('explicit-before', 'heartbeat-query', 'fifo-query'):
+                                    send([None, None, USER, 'event', inventory(['Peer', 'Aaron', 'Zulu'] if mode == 'fifo-query' else ['Peer', 'Aaron'])])
                                 state['query_sent'].set()
                                 continue
                             if topic == ZULU:
-                                assert mode in ('batch', 'generation', 'changed-http')
+                                assert mode in ('batch', 'generation', 'changed-http', 'fifo-query')
                                 assert attempt == 2 and jr == ref and event == 'phx_join' and value == {}
                                 assert not pending2
                                 pending2 = [jr, ref, topic]
@@ -349,7 +397,29 @@ class DynamicAccount(unittest.TestCase):
                                 if state['http'].is_set() and not state['release'].is_set():
                                     state['heartbeat_http'].set()
                     else:
-                        if target == '/auth/login':
+                        operation_index = len(state['operations'])
+                        if operation_index < len(operations) and (method, target) == (
+                                operations[operation_index]['method'], operations[operation_index]['target']):
+                            operation = operations[operation_index]
+                            assert headers['Authorization'] == 'Bearer ' + wire.TOKEN
+                            assert (json.loads(body) if body else None) == operation['body']
+                            state['operations'].append((method, target))
+                            state['operation_entered'][operation_index].set()
+                            assert state['operation_release'][operation_index].wait(15), 'operation response release'
+                            if state['operation_cancelled'][operation_index].is_set():
+                                phase = 'cancelled-operation-read'
+                                try:
+                                    closed = stream.recv(1)
+                                except (ConnectionResetError, ssl.SSLEOFError, BrokenPipeError) as exc:
+                                    assert cancelled_operation_eof(exc, method, target, operation,
+                                        state['operation_cancelled'][operation_index].is_set())
+                                    closed = b''
+                                assert closed == b'', 'cancelled operation retained'
+                                return
+                            phase = 'operation-response'
+                            status = operation.get('status', 202)
+                            value = operation.get('reply', {'ok': True})
+                        elif target == '/auth/login':
                             assert method == 'POST' and 'Authorization' not in headers
                             assert json.loads(body) == {'identifier': 'SyntheticUser', 'password': 'HiddenSentinel'}
                             value = {'token': wire.TOKEN, 'subject': wire.ME}
@@ -363,9 +433,9 @@ class DynamicAccount(unittest.TestCase):
                                 if target == '/me':
                                     value = wire.ME
                                 elif target == '/boot':
-                                    value = BOOT
+                                    value = boot
                                 else:
-                                    peer = next(p for p in ('$server', 'Peer', 'Aaron', 'Zulu') if path(p) == target)
+                                    peer = next(p for p in ('$server', *channels, 'Peer', 'Aaron', 'Zulu') if path(p) == target)
                                     value = [] if peer == '$server' else [row(peer, 10)]
                                     if peer == 'Aaron':
                                         state['focused_gets'] += 1
@@ -418,7 +488,7 @@ class DynamicAccount(unittest.TestCase):
                         state['eof'].append(attempt)
                         state['wss_closed'].set()
                     else:
-                        state['errors'].append(type(exc).__name__ + ': ' + str(exc))
+                        state['errors'].append(type(exc).__name__ + ': ' + str(exc) + ' route=' + str(target) + ' phase=' + phase)
                 finally:
                     if stream is not None:
                         stream.close()
@@ -450,6 +520,8 @@ class DynamicAccount(unittest.TestCase):
                 state['query_ack'].set()
                 state['release2'].set()
                 state['ack2'].set()
+                for release in state['operation_release']:
+                    release.set()
                 acceptor.join(2)
                 assert not acceptor.is_alive()
                 deadline = time.monotonic() + 8
@@ -637,7 +709,6 @@ class DynamicAccount(unittest.TestCase):
                 fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) | os.O_NONBLOCK)
             proc = None
             pending_input = None
-            old_input = None
             try:
                 with self.fixture(mode) as (state, origin):
                     observed = mode.startswith('heartbeat')
@@ -681,14 +752,6 @@ class DynamicAccount(unittest.TestCase):
                                         'cold history: requests=' + repr(state['records']) + ' exit=' + repr(proc.poll()))
                         old_identity = (old.stat().st_dev, old.stat().st_ino)
                         self.assertFalse(self.lock_available(root))
-                        if mode == 'generation':
-                            old_input = os.open(old.parent / 'in', os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
-                            self.assertEqual(os.write(old_input, b'/unsupp'), 7)
-                            def consumed_old_input():
-                                pending = array.array('i', [0])
-                                fcntl.ioctl(old_input, termios.FIONREAD, pending, True)
-                                return pending[0] == 0
-                            self.assertTrue(until(consumed_old_input), 'old parser did not retain partial record')
                         state['begin'].set()
                         if mode.startswith('explicit') or mode == 'heartbeat-query':
                             fd = os.open(root / 'one/in', os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
@@ -708,10 +771,10 @@ class DynamicAccount(unittest.TestCase):
                         self.assertTrue(not new.exists() or not new.read_bytes(), 'history exposed before ACK')
                         if mode == 'observed':
                             pending_input = os.open(new.parent / 'in', os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
-                            self.assertEqual(os.write(pending_input, b'pending-line\n'), 13)
+                            self.assertEqual(os.write(pending_input, b'\n'), 1)
                             waiting = array.array('i', [0])
                             fcntl.ioctl(pending_input, termios.FIONREAD, waiting, True)
-                            self.assertEqual(waiting[0], 13, 'new input consumed before subscription ACK')
+                            self.assertEqual(waiting[0], 1, 'new input consumed before subscription ACK')
                         if observed:
                             self.assertTrue(until(state['heartbeat_ack'].is_set), 'subscription blocked heartbeats')
                         state['ack'].set()
@@ -743,16 +806,14 @@ class DynamicAccount(unittest.TestCase):
                                 new_base += line(25)
                             self.assertTrue(until(lambda: new.read_bytes() == new_base), 'old new-query fence failed during next HTTP')
                             self.assertEqual((root / 'one/@zulu/out').read_bytes(), b'')
+                            self.assertTrue(until(lambda: old.read_bytes().endswith(
+                                line(36 if mode == 'generation' else 35))),
+                                'old output did not confirm selected LIVE before second REST release')
                             state['release2'].set()
                             self.assertTrue(until(lambda: (root / 'one/@zulu/out').read_bytes() == line(10) + line(20) + line(30)))
                             if mode == 'generation':
                                 self.assertEqual((new.stat().st_dev, new.stat().st_ino), new_identity)
                         state['late'].set()
-                        if mode == 'generation':
-                            # Rebuilding the old parser would turn this suffix
-                            # into SEND, violating the exact no-mutation ledger.
-                            self.assertEqual(os.write(old_input, b'orted\n'), 6)
-                            self.assertTrue(until(consumed_old_input), 'old partial parser did not resume')
                         self.assertTrue(until(lambda: new.read_bytes() == new_base + line(40)), 'post-return LIVE overlap fence')
                         self.assertTrue(until(lambda: old.read_bytes().endswith(line(40))))
                         self.assertEqual((old.stat().st_dev, old.stat().st_ino), old_identity)
@@ -764,8 +825,10 @@ class DynamicAccount(unittest.TestCase):
                         self.assertIsNone(proc.poll())
                         if pending_input is not None:
                             waiting = array.array('i', [0])
-                            fcntl.ioctl(pending_input, termios.FIONREAD, waiting, True)
-                            self.assertEqual(waiting[0], 13, '18.4.3 must not enable the 18.4.4 parser')
+                            def consumed_new_input():
+                                fcntl.ioctl(pending_input, termios.FIONREAD, waiting, True)
+                                return waiting[0] == 0
+                            self.assertTrue(until(consumed_new_input), 'admitted new parser did not consume empty record')
                     finally:
                         state['release'].set()
                         if proc.poll() is None:
@@ -799,8 +862,6 @@ class DynamicAccount(unittest.TestCase):
                 collector.finish()
                 if pending_input is not None:
                     os.close(pending_input)
-                if old_input is not None:
-                    os.close(old_input)
                 os.close(master)
                 os.close(slave)
                 os.close(status_r)

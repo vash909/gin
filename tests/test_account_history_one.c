@@ -108,6 +108,13 @@ enum gin_session_code gin_account_dispatch_next_inventory_typed(struct gin_accou
  *dest=q->dest;*page=q->page;q->page=NULL;
  assert(gin_history_render(*page,0,record)==GIN_RENDER_OK);return GIN_SESSION_OK;
 }
+enum gin_session_code gin_account_dispatch_next_inventory_lifecycle(struct gin_account_dispatch *d,
+ struct gin_account_destination *dest,struct gin_render_record **record,
+ struct gin_history_page **page,struct gin_account_inventory **pending,struct gin_account_window_change *change)
+{
+ change->window_index=SIZE_MAX;change->state=GIN_ACCOUNT_WINDOW_UNCHANGED;
+ return gin_account_dispatch_next_inventory_typed(d,dest,record,page,pending);
+}
 static int stop_tick(void *opaque,unsigned *wait)
 {
  struct fixture *f=opaque;(void)wait;
@@ -340,7 +347,7 @@ static void seeded(void)
  for(mode=0;mode<5;mode++) {
   struct fixture f;struct gin_account_history_one_result result;
   const struct gin_history_page *seeds[2];unsigned observed=0;
-  struct gin_account_history_one_live live={seeds,1,seed_observe,&observed};
+  struct gin_account_history_one_live live={seeds,1,seed_observe,&observed,NULL};
   open_fixture(&f,NORMAL);
   queue_row(&f,mode==2?0:1,mode==1?10:5,"seed");
   seeds[0]=f.queue[0].page;f.queue[0].page=NULL;f.head=1;

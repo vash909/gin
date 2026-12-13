@@ -70,13 +70,18 @@ struct gin_account_history_one_result gin_account_history_one(
  * IGNORE defers/suppresses an old destination, OK allows ordinary processing.
  * The selected scope must return OK. Owner-owned copies retain selected LIVE
  * across a pending-metadata unwind; failed recovery never supplies a handoff.
- * No observer may service/reenter this component or mutate borrowed owners. */
+ * Lifecycle opt-in permits validated old-channel records without an ID/page;
+ * the callback updates owner input authority, then checked output appends at
+ * the independent old anchor. It never grants new-query history readiness.
+ * No observer may service/reenter this component or mutate borrowed components. */
 struct gin_account_history_one_live {
  const struct gin_history_page *const *seed;
  size_t count;
  enum gin_history_code (*observe)(void *, const struct gin_account_destination *,
                                  const struct gin_history_page *, int selected);
  void *opaque;
+ enum gin_history_code (*lifecycle)(void *,const struct gin_account_destination *,
+                                  const struct gin_account_window_change *);
 };
 struct gin_account_history_one_result gin_account_history_one_controlled(
  const struct gin_account_history_one_input *, const struct gin_account_history_one_live *);

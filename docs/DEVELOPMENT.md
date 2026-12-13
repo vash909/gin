@@ -386,3 +386,9 @@ The [18.4.3 dynamic owner evidence](DYNAMIC_ADMISSION.md) maps actual account
 HTTPS/WSS admission, interleaving and failure fixtures. Run
 `make check-account-dynamic` or local `make check-account-dynamic-valgrind`;
 both execute the complete fixture, with no live credentials or external writes.
+
+The [18.4.4 FIFO/lifecycle evidence](DYNAMIC_FIFO.md) adds the unfiltered actual
+account input fixture to both dynamic targets. It covers new SEND/control,
+buffered input under pending/revoked authority, channel suspension/resumption
+and actual terminal receipts. The private observer adds no network mock or
+production environment override. GitHub CI still executes no Valgrind.

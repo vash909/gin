@@ -11,8 +11,9 @@ window. The selected-window `gin connect` owner remains a separate path.
 The dispatcher emits an owned inventory proposal. Outside transport callbacks,
 the owner explicitly resolves it against the current registry generation.
 Only additive QUERY changes are supported. Existing indices, source mappings,
-resources and parser state remain intact. Removal, changed identity and
-unsupported lifecycle/encryption fail explicitly.
+resources and parser state remain intact. Query removal, changed identity and
+unsupported topology/encryption fail explicitly. Supported channel lifecycle
+and current parser wiring are described in [18.4.4](DYNAMIC_FIFO.md).
 
 New resources are prepared under the existing held root. Preparation can
 precede the subscription ACK; open FIFO descriptors do not confer readiness.
@@ -118,9 +119,9 @@ Ordinary positive cases use the production executable and its original caps;
 instrumented setup is not production timeout qualification. The profile and
 wrapper are test-only, with no executable environment override.
 
-**18.4.4 still attaches real input parsers for new windows.** This unit reports
-logical readiness and supports new LIVE output, while keeping the original
-parser set intact. A fixture queues input in the prepared new FIFO and proves
-it remains unread before ACK and after successful recovery. Filesystem presence
-alone is not usable input. Account-wide reconnect/restart/lifecycle, live Grappa
-qualification and release acceptance remain later work.
+The original 18.4.3 boundary reported logical readiness and LIVE output without
+reading new-window input. [18.4.4](DYNAMIC_FIFO.md) now attaches the real stable
+parser slot and rechecks authority before reads. The fixture still proves bytes
+remain unread before subscription/history, then qualifies actual new input.
+Filesystem presence alone is not usable input. Account-wide reconnect/restart,
+live Grappa qualification and release acceptance remain later work.
