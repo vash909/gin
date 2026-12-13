@@ -158,6 +158,7 @@ class DynamicAccount(unittest.TestCase):
                       'startup', 'startup_release', 'query_sent', 'query_ack',
                       'extend', 'joined2', 'ack2', 'http2', 'release2',
                       'metadata', 'http_second', 'heartbeat_ack', 'heartbeat_http',
+                      'release_second_live',
                       'heartbeat_query', 'cancelled', 'shutdown_requested',
                       'shutdown_verified', 'wss_closed')}
             state.update(records=[], joins=[], errors=[], workers=[], eof=[], ws=0,
@@ -309,7 +310,8 @@ class DynamicAccount(unittest.TestCase):
                                     send([None, None, USER, 'event', inventory(peers)])
                                     message('Aaron', 999)
                                     metadata = True
-                                if state['http2'].is_set() and not held2:
+                                if (state['http2'].is_set() and not held2 and
+                                        (mode != 'fifo-query' or state['release_second_live'].is_set())):
                                     message('Aaron', 10)
                                     message('Aaron', 26 if mode == 'generation' else 25)
                                     message('Zulu', 30)
@@ -804,6 +806,9 @@ class DynamicAccount(unittest.TestCase):
                                 new_base += line(25)
                             self.assertTrue(until(lambda: new.read_bytes() == new_base), 'old new-query fence failed during next HTTP')
                             self.assertEqual((root / 'one/@zulu/out').read_bytes(), b'')
+                            self.assertTrue(until(lambda: old.read_bytes().endswith(
+                                line(36 if mode == 'generation' else 35))),
+                                'old output did not confirm selected LIVE before second REST release')
                             state['release2'].set()
                             self.assertTrue(until(lambda: (root / 'one/@zulu/out').read_bytes() == line(10) + line(20) + line(30)))
                             if mode == 'generation':

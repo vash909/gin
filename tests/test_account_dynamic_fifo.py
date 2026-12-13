@@ -184,6 +184,13 @@ class DynamicFIFO(unittest.TestCase):
             self.assertTrue(until(state['http2'].is_set))
             self.assertEqual(state['operations'], [])
             self.assertTrue(until(lambda: b'Q 1 0 3 0 1\n' in state['receipts']))
+            state['release_second_live'].set()
+            # WSS wire order puts Zulu LIVE10/20/30 before Peer35. Observe
+            # actual old output while REST is held, proving those selected rows
+            # were processed before releasing the recovery response. An input
+            # readiness guard alone cannot prove a server-wide receive cut.
+            self.assertTrue(until(lambda: (root / 'one/@peer/out').read_bytes().endswith(dynamic.line(35))),
+                            'old output did not confirm selected LIVE before REST release')
             state['release2'].set()
             self.assertTrue(until(state['operation_entered'][0].is_set))
             self.assertEqual((root / 'one/@zulu/out').read_bytes(), dynamic.line(10) + dynamic.line(20) + dynamic.line(30))
