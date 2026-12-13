@@ -409,10 +409,10 @@ class FIFOFixture(unittest.TestCase):
                                 self.assertEqual(sum(m == mutation_method and p == message_path for m,p in state['records']),1)
                             if not cancel:
                                 # Insert only after POST handler entry: no earlier parser
-                                # read can have prefetched this fresh rejected sentinel.
+                                # read can have prefetched this fresh empty record.
                                 fd = os.open(root / input_path, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
                                 try:
-                                    os.write(fd,b'/deferred\n')
+                                    os.write(fd,b'\n')
                                     pending = array.array('i',[0]); fcntl.ioctl(fd,termios.FIONREAD,pending,True)
                                     self.assertGreater(pending[0],0,'sentinel consumed before POST completion')
                                     if network_query:

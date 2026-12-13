@@ -204,6 +204,10 @@ Keep historical failed runs, unresolved causes and missing evidence explicit.
         old windows continue working. Following buffered input cannot bypass a
         pending operation or revoked destination; unsupported topology/control
         changes fail explicitly, with no shell/raw IRC passthrough or resend.
+        See [dynamic FIFO and lifecycle evidence](docs/DYNAMIC_FIFO.md) for
+        actual new-query input/output, command/receipt ordering, channel input
+        suspension/resumption and explicit unsupported topology boundaries.
+        Required current-revision PR CI qualifies this unit.
 
       - **18.4.5 — Qualify account-wide reconnect, restart and shutdown.** Apply
         finite heartbeat/backoff/session-expiry policy to the composed owner,

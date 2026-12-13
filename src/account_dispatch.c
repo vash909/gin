@@ -209,7 +209,7 @@ static const struct gin_topology_window *dispatch_window_at(const struct gin_acc
 { return d->registry?gin_account_registry_window_at(d->registry,i):gin_account_plan_window_at(d->plan,i); }
 static enum gin_session_code dispatch_next(struct gin_account_dispatch *d,
     struct gin_account_destination *destination,struct gin_render_record **record,struct gin_history_page **history,
-    struct gin_account_inventory **fresh_out,int typed)
+    struct gin_account_inventory **fresh_out,int typed,struct gin_account_window_change *change_out)
 {
     const struct gin_live_view *v;
     const struct gin_account_identity *id;
@@ -222,6 +222,7 @@ static enum gin_session_code dispatch_next(struct gin_account_dispatch *d,
     struct gin_history_scope scope={0};struct gin_topology *next=NULL;
     struct gin_render_record *temporary=NULL;struct gin_history_page *page=NULL;
     struct gin_account_inventory *proposal=NULL;
+    struct gin_account_window_change change={SIZE_MAX,GIN_ACCOUNT_WINDOW_UNCHANGED};
     json_error_t error={0};json_t *o=NULL,*row;
     const char *kind,*network,*target,*peer,*source_target=NULL;
     struct gin_name name;char topic[GIN_WS_TOPIC_CAP];size_t count,i,length;int terminal=0, lifecycle=0, message=0;
@@ -254,6 +255,10 @@ static enum gin_session_code dispatch_next(struct gin_account_dispatch *d,
     if(reserved(o) || reserved(row)) {code=GIN_SESSION_UNSUPPORTED;goto done;}
     if(strcmp(v->fields.event,"event")) {code=GIN_SESSION_OK;goto done;}
     message=!strcmp(kind,"message");
+    if(typed==3 && (!strcmp(kind,"channels_changed") || !strcmp(kind,"network_attached") ||
+       !strcmp(kind,"network_detached"))) {
+        code=GIN_SESSION_UNSUPPORTED;goto done;
+    }
     if(!strcmp(kind,"query_windows_list")) {
         struct gin_account_plan *candidate=NULL;
         if(d->registry && !fresh_out) goto done;
@@ -318,7 +323,13 @@ static enum gin_session_code dispatch_next(struct gin_account_dispatch *d,
             window=dispatch_window_at(d,i);
             if(window->network_id==net->id && !strcmp(window->name.canonical_target,name.canonical_target)) break;
         }
-        if(i==dispatch_window_count(d)) {code=GIN_SESSION_OK;goto done;}
+        if(i==dispatch_window_count(d)) {code=typed==3?GIN_SESSION_UNSUPPORTED:GIN_SESSION_OK;goto done;}
+        if(typed==3) {
+            if(window->role!=GIN_REMOTE_CHANNEL || !window->joined) {code=GIN_SESSION_UNSUPPORTED;goto done;}
+            change.window_index=i;
+            change.state=!strcmp(kind,"joined")?GIN_ACCOUNT_WINDOW_JOINED:
+                !strcmp(kind,"window_invite_declined")?GIN_ACCOUNT_WINDOW_UNCHANGED:GIN_ACCOUNT_WINDOW_SUSPENDED;
+        }
         selected.window_index=i;selected.role=window->role==GIN_REMOTE_QUERY?GIN_RENDER_QUERY:GIN_RENDER_CHANNEL;
         goto project_selected;
     }
@@ -360,7 +371,7 @@ static enum gin_session_code dispatch_next(struct gin_account_dispatch *d,
     }
 project_selected:
     if(d->registry && selected.window_index!=SIZE_MAX && !d->admitted[selected.window_index] &&
-       !(typed==2 && selected.window_index>=d->cold_windows && selected.role==GIN_RENDER_QUERY)) goto done;
+       !(typed>=2 && selected.window_index>=d->cold_windows && selected.role==GIN_RENDER_QUERY)) goto done;
     strcpy(settings.origin,id->origin);strcpy(settings.local.network,net->slug);strcpy(settings.local.chantypes,d->chantypes);
     strcpy(settings.local.target,window && selected.role!=GIN_RENDER_STATUS?window->name.original_wire_target:"$server");strcpy(settings.mode,"plain");
     context.settings=&settings;context.subject=id->subject_name;context.own_nick=net->own_nick;
@@ -372,6 +383,10 @@ project_selected:
     else code=gin_live_project_history(v,&context,d->topology,&next,&temporary,&terminal,&scope,&page);
     if(next) code=GIN_SESSION_ROUTE;
     selected.terminal=terminal;
+    if(typed==3 && lifecycle && code==GIN_SESSION_OK) {
+        if(!temporary) code=GIN_SESSION_UNSUPPORTED;
+        else {terminal=0;selected.terminal=0;}
+    }
 done:
     /* Opt-in history admission: an attested outer message is never harmless
      * metadata. Legacy projection may ignore unsupported rows or omit a page
@@ -382,31 +397,38 @@ done:
     if(code==GIN_SESSION_OK && gin_account_receive_drop(d->receiver)!=GIN_LIVE_OK) code=GIN_SESSION_ROUTE;
     if(code==GIN_SESSION_OK && proposal) { if(d->registry) d->pending=proposal;*fresh_out=proposal;proposal=NULL; }
     gin_account_inventory_free(proposal);
-    if(code==GIN_SESSION_OK) { if(temporary) *destination=selected;*record=temporary;*history=page;if(terminal) d->failure=GIN_SESSION_ROUTE; }
+    if(code==GIN_SESSION_OK) { if(temporary) *destination=selected;*record=temporary;*history=page;if(change_out)*change_out=change;if(terminal) d->failure=GIN_SESSION_ROUTE; }
     else {gin_render_record_free(temporary);gin_history_page_free(page);d->failure=code;}
     return code;
 }
 enum gin_session_code gin_account_dispatch_next(struct gin_account_dispatch *d,
     struct gin_account_destination *destination,struct gin_render_record **record,struct gin_history_page **history)
-{ return dispatch_next(d,destination,record,history,NULL,0); }
+{ return dispatch_next(d,destination,record,history,NULL,0,NULL); }
 enum gin_session_code gin_account_dispatch_next_inventory(struct gin_account_dispatch *d,
     struct gin_account_destination *destination,struct gin_render_record **record,struct gin_history_page **history,
     struct gin_account_inventory **fresh_out)
 {
     if(!fresh_out || *fresh_out) return GIN_SESSION_INVALID;
-    return dispatch_next(d,destination,record,history,fresh_out,0);
+    return dispatch_next(d,destination,record,history,fresh_out,0,NULL);
 }
 enum gin_session_code gin_account_dispatch_next_inventory_typed(struct gin_account_dispatch *d,
     struct gin_account_destination *destination,struct gin_render_record **record,struct gin_history_page **history,
     struct gin_account_inventory **fresh_out)
 {
     if(!d || !d->registry || !fresh_out || *fresh_out) return GIN_SESSION_INVALID;
-    return dispatch_next(d,destination,record,history,fresh_out,1);
+    return dispatch_next(d,destination,record,history,fresh_out,1,NULL);
 }
 enum gin_session_code gin_account_dispatch_next_inventory_staged(struct gin_account_dispatch *d,
     struct gin_account_destination *destination,struct gin_render_record **record,struct gin_history_page **history,
     struct gin_account_inventory **fresh_out)
 {
     if(!d || !d->registry || !fresh_out || *fresh_out) return GIN_SESSION_INVALID;
-    return dispatch_next(d,destination,record,history,fresh_out,2);
+    return dispatch_next(d,destination,record,history,fresh_out,2,NULL);
+}
+enum gin_session_code gin_account_dispatch_next_inventory_lifecycle(struct gin_account_dispatch *d,
+    struct gin_account_destination *destination,struct gin_render_record **record,struct gin_history_page **history,
+    struct gin_account_inventory **fresh_out,struct gin_account_window_change *change)
+{
+    if(!d || !d->registry || !fresh_out || *fresh_out || !change) return GIN_SESSION_INVALID;
+    return dispatch_next(d,destination,record,history,fresh_out,3,change);
 }

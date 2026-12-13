@@ -47,4 +47,21 @@ enum gin_session_code gin_account_dispatch_next_inventory_typed(struct gin_accou
 enum gin_session_code gin_account_dispatch_next_inventory_staged(struct gin_account_dispatch *,
  struct gin_account_destination *,struct gin_render_record **,struct gin_history_page **,
  struct gin_account_inventory **);
+enum gin_account_window_state {
+ GIN_ACCOUNT_WINDOW_UNCHANGED, GIN_ACCOUNT_WINDOW_JOINED, GIN_ACCOUNT_WINDOW_SUSPENDED
+};
+struct gin_account_window_change {
+ size_t window_index;
+ enum gin_account_window_state state;
+};
+/* Serialized account-owner opt-in. Validated root lifecycle for a retained
+ * joined channel returns a checked record and explicit input-authority change,
+ * without terminating unrelated destinations. No new channel projection,
+ * topology mutation or input permission on HTTP acceptance. Unsupported known
+ * topology changes fail before drop; older entrypoints keep terminal semantics.
+ * Publish change only on complete success; no lifecycle has index SIZE_MAX.
+ * A validated invite dismissal has a real index and UNCHANGED authority. */
+enum gin_session_code gin_account_dispatch_next_inventory_lifecycle(struct gin_account_dispatch *,
+ struct gin_account_destination *,struct gin_render_record **,struct gin_history_page **,
+ struct gin_account_inventory **,struct gin_account_window_change *);
 #endif

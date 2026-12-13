@@ -48,13 +48,18 @@ struct gin_account_history_bootstrap_result gin_account_history_bootstrap(
  * by inventory(). It takes ownership of each proposal even on failure. Observe
  * runs outside transport callbacks and may retain new-window LIVE copies with
  * IGNORE; ordinary cold rows continue through this bootstrap's recovery.
+ * Lifecycle updates only owner input authority for a retained cold channel;
+ * its bounded checked record appends outside callbacks without advancing IDs.
  * No nested transport service, HTTP or cold-destination replay is permitted. */
+struct gin_account_window_change;
 struct gin_account_history_bootstrap_owner {
  const struct gin_account_registry_scope *scope;
  enum gin_history_code (*inventory)(void *, struct gin_account_inventory *);
  enum gin_history_code (*observe)(void *,const struct gin_account_destination *,
                                  const struct gin_history_page *);
  void *opaque;
+ enum gin_history_code (*lifecycle)(void *,const struct gin_account_destination *,
+                                  const struct gin_account_window_change *);
 };
 struct gin_account_history_bootstrap_result gin_account_history_bootstrap_controlled(
  const struct gin_account_history_bootstrap_input *,

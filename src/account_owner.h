@@ -4,6 +4,7 @@
 #include "gin_send.h"
 #include "gin_control.h"
 #include "gin_liveness.h"
+#include "gin_command.h"
 enum gin_account_admission_phase {
  GIN_ACCOUNT_ADMISSION_NONE, GIN_ACCOUNT_ADMISSION_INVENTORY,
  GIN_ACCOUNT_ADMISSION_RESOURCES, GIN_ACCOUNT_ADMISSION_SUBSCRIPTION,
@@ -16,7 +17,8 @@ enum gin_account_admission_phase {
  * stop and phase run outside curl callbacks; no reentry or borrowed mutation.
  * phase 1 is actual Native READY/drained; phase 2 is completed initial history;
  * phase 3 marks one new QUERY's guarded history/LIVE handoff. These callbacks
- * do not enable a new FIFO parser. Startup has one aggregate 60s episode.
+ * make its stable parser slot eligible; every read rechecks current authority.
+ * Startup has one aggregate 60s episode.
  * Steady service is bounded per call and runs until stop/terminal/error.
  * Additive inventory has one conserved 60s admission episode, exact subscription
  * ACKs, resource preparation and focused REST/LIVE recovery. Each completed new
@@ -27,7 +29,8 @@ enum gin_account_owner_code {
  GIN_ACCOUNT_OWNER_OK, GIN_ACCOUNT_OWNER_INVALID, GIN_ACCOUNT_OWNER_CLOCK,
  GIN_ACCOUNT_OWNER_DEADLINE, GIN_ACCOUNT_OWNER_RECEIVE,
  GIN_ACCOUNT_OWNER_DISPATCH, GIN_ACCOUNT_OWNER_SINKS,
- GIN_ACCOUNT_OWNER_OUTPUT, GIN_ACCOUNT_OWNER_HISTORY, GIN_ACCOUNT_OWNER_CLEANUP
+ GIN_ACCOUNT_OWNER_OUTPUT, GIN_ACCOUNT_OWNER_HISTORY, GIN_ACCOUNT_OWNER_CLEANUP,
+ GIN_ACCOUNT_OWNER_INPUT
 };
 struct gin_account_owner_input {
  const struct gin_root *root;
@@ -56,25 +59,35 @@ struct gin_account_owner_result {
  uint64_t inventory_generation;
  size_t new_windows, ready_windows, pending_windows, focused_appended;
  int inventory_pending;
+ size_t lifecycle_changes;
 };
 struct gin_account_owner_result gin_account_owner_run(const struct gin_account_owner_input *);
-/* Explicit PLAIN FIFO opt-in for frozen-plan channels/already-open queries,
- * and closed /join or /part commands on the exact frozen-plan network FIFO only.
+/* Explicit PLAIN account FIFO opt-in. Network FIFOs accept closed controls;
+ * admitted window FIFOs accept SEND, escaped slash text and the same controls,
+ * always using their immutable registry network/target identity. New slots
+ * attach only after guarded focused history; old parser bytes never move.
  * Legacy run remains receive-only. Separate last-kind SEND/control receipts
  * are retained before stop handling, sharing nonzero monotonic operation IDs.
  * JOIN/PART borrow a plain root copy only for synchronous descriptor validation;
  * it never closes the copy or transfers ownership. Caller retains the original
  * held root through return. Acceptance is not membership or a local window.
- * PART acceptance does not stop the account or remove local windows/logs/FIFOs.
+ * PART conservatively suspends known channel input through its terminal result,
+ * requiring a later authenticated JOINED; HTTP acceptance is not membership.
+ * Checked channel lifecycle suspends/resumes input without killing unrelated
+ * destinations, including during cold/focused history. Keep logs/descriptors.
  * QUERY retains one owned command/ID for heartbeat BUSY (no operation admitted),
  * conserving its 5000ms allowance across submission and reply. Pending QUERY
  * and dynamic admission block FIFO parsing while WSS/heartbeats run.
  * Observed additive inventory projects new QUERY resources and guarded output.
- * ACK alone creates no window. New-window input parsers remain 18.4.4.
- * No admitted operation retry/replay or local outgoing echo. */
+ * ACK alone creates no window. An unsupported/malformed record terminates the
+ * account with INPUT after retaining rejection state; CLI diagnoses after root
+ * release. Empty records remain harmless. No admitted operation retry/replay
+ * or local outgoing echo. Ordinary CLI does not publish per-operation receipts. */
 struct gin_account_fifo_result {
  struct gin_account_owner_result owner;
  struct gin_send_result terminal;
+ size_t rejected;
+ enum gin_command_code command; /* last rejected record, never routed */
  uint64_t operations;
  int has_terminal;
  struct gin_control_result control_terminal;

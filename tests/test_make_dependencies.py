@@ -107,6 +107,12 @@ class FreshCheckGraph(unittest.TestCase):
                              ['valgrind', '--log-file=' + str(ROOT / log)])
 
     def test_dynamic_owner_unfiltered_registration(self):
+        self.dynamic_registration('test_account_dynamic.py')
+
+    def test_dynamic_fifo_unfiltered_registration(self):
+        self.dynamic_registration('test_account_dynamic_fifo.py')
+
+    def dynamic_registration(self, pattern):
         with tempfile.TemporaryDirectory(prefix='gin-dynamic-graph-', dir=graph_scratch()) as temporary:
             work = Path(temporary)
             for directory in ('src', 'include', 'tests'):
@@ -119,9 +125,9 @@ class FreshCheckGraph(unittest.TestCase):
                         capture_output=True, text=True, timeout=10, check=False)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     commands = [shlex.split(line) for line in result.stdout.splitlines()
-                                if 'test_account_dynamic.py' in line]
+                                if pattern in line]
                     expected = [sys.executable, '-B', '-m', 'unittest', 'discover', '-s',
-                                'tests', '-p', 'test_account_dynamic.py', '-v']
+                                'tests', '-p', pattern, '-v']
                     if entry.endswith('-valgrind'):
                         expected.insert(0, 'GIN_ACCOUNT_DYNAMIC_PREFIX=valgrind --trace-children=yes '
                             '--error-exitcode=99 --leak-check=full --show-leak-kinds=all '

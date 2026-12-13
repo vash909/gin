@@ -29,10 +29,13 @@ struct owner {
  int admitting, joining;
  char query_nick[GIN_COMMAND_NICK_MAX+1u];
  size_t query_network;
+ size_t query_window;
  uint64_t query_command_id,query_deadline;
  struct gin_account_history_handoff *handoffs[64];
  struct gin_account_history_one_input contexts[64];
  unsigned char ready[64];
+ unsigned char suspended[64];
+ size_t active_window;
  size_t retained_bytes, retained_rows;
  struct {size_t window;struct gin_history_page *page;} captured[GIN_HISTORY_LIVE_ROWS_MAX];
  size_t captured_count,captured_bytes;
@@ -105,6 +108,18 @@ static enum gin_history_code observe_live(void *opaque,const struct gin_account_
  o->captured[o->captured_count++].page=copy;o->captured_bytes+=gin_history_page_owned_bytes(copy);
  return selected?GIN_HISTORY_OK:GIN_HISTORY_IGNORE;
 }
+static enum gin_history_code lifecycle_change(void *opaque,const struct gin_account_destination *d,
+ const struct gin_account_window_change *change)
+{
+ struct owner *o=opaque;
+ if(change->window_index!=d->window_index || d->window_index>=o->cold_windows ||
+    d->role!=GIN_RENDER_CHANNEL)return GIN_HISTORY_UNSUPPORTED;
+ if(change->state!=GIN_ACCOUNT_WINDOW_UNCHANGED) {
+  o->suspended[d->window_index]=change->state==GIN_ACCOUNT_WINDOW_SUSPENDED;
+  if(o->result.lifecycle_changes!=SIZE_MAX)o->result.lifecycle_changes++;
+ }
+ return GIN_HISTORY_OK;
+}
 static int drain(struct owner *o)
 {
  unsigned wait=0;size_t i, budget=64;
@@ -112,9 +127,10 @@ static int drain(struct owner *o)
  while(budget-- && gin_account_receive_peek(o->receiver)) {
   struct gin_account_destination d;
   struct gin_render_record *record=NULL;struct gin_history_page *page=NULL;
+  struct gin_account_window_change change={SIZE_MAX,GIN_ACCOUNT_WINDOW_UNCHANGED};
   int stop;struct gin_account_inventory *pending=NULL;enum gin_history_code admitted=GIN_HISTORY_OK;
   if(boundary(o,&wait)) return 1;
-  o->result.dispatch=gin_account_dispatch_next_inventory_staged(o->dispatcher,&d,&record,&page,&pending);
+  o->result.dispatch=gin_account_dispatch_next_inventory_lifecycle(o->dispatcher,&d,&record,&page,&pending,&change);
   if(o->result.dispatch!=GIN_SESSION_OK) o->result.code=GIN_ACCOUNT_OWNER_DISPATCH;
   if(pending) {o->pending=pending;o->result.inventory_pending=1;return 0;}
   stop=o->result.code==GIN_ACCOUNT_OWNER_OK?boundary(o,&wait):0;
@@ -122,7 +138,8 @@ static int drain(struct owner *o)
    for(i=0;i<o->count;i++) if(o->destinations[i].network_index==d.network_index && o->destinations[i].window_index==d.window_index && o->destinations[i].role==d.role) break;
    if(i==o->count) o->result.code=GIN_ACCOUNT_OWNER_DISPATCH;
    else {
-    if(page) admitted=observe_live(o,&d,page,0);
+    if(change.window_index!=SIZE_MAX) admitted=lifecycle_change(o,&d,&change);
+    else if(page) admitted=observe_live(o,&d,page,0);
     else if(d.window_index!=SIZE_MAX && d.window_index>=o->cold_windows) admitted=GIN_HISTORY_UNSUPPORTED;
     if(admitted!=GIN_HISTORY_OK && admitted!=GIN_HISTORY_IGNORE) {
      o->result.focused=admitted;
@@ -243,7 +260,7 @@ static int advance_admission(struct owner *o)
    struct gin_account_history_one_result r;
    const struct gin_history_page *seeds[GIN_HISTORY_LIVE_ROWS_MAX];size_t count=0,bytes,rows;
    struct gin_http_control stop={boundary,o,0};
-   struct gin_account_history_one_live live={seeds,0,observe_live,o};
+   struct gin_account_history_one_live live={seeds,0,observe_live,o,lifecycle_change};
    for(j=0;j<o->captured_count;j++) if(o->captured[j].window==i) seeds[count++]=o->captured[j].page;
    live.count=count;in->deadline_ms=o->admission_deadline;in->stop=&stop;
    r=gin_account_history_one_controlled(in,&live);in->stop=NULL;
@@ -302,6 +319,7 @@ static int send_tick(void *opaque,unsigned *wait)
 {
  struct owner *o=opaque;
  if(drain(o) || o->pending || service(o,o->receiver,0) || drain(o) || o->pending) return 1;
+ if(o->active_window!=SIZE_MAX && o->suspended[o->active_window]) return 1;
  o->result.receive=gin_account_receive_http_wait_budget(o->receiver,wait);
  if(o->result.receive!=GIN_CONNECT_OK) {o->result.code=GIN_ACCOUNT_OWNER_RECEIVE;return 1;}
  if(*wait>10u) *wait=10u;
@@ -318,6 +336,53 @@ static void query_take(struct gin_account_receive *receiver,
   fifo->query_terminal=r;fifo->has_query_terminal=1;*pending=0;
  }
 }
+/* No FIFO read borrows a destination across unprocessed WSS work. This also
+ * covers frames buffered while the preceding synchronous HTTP call unwound. */
+static int input_guard(struct owner *o,size_t index,size_t networks)
+{
+ size_t window=index<networks?SIZE_MAX:index-networks;
+ struct gin_account_dispatch_hot_result status;
+ unsigned wait=0;
+ if(boundary(o,&wait) || drain(o)) return -1;
+ if(o->pending || o->admitting) return 0;
+ if(service(o,o->receiver,0) || drain(o)) return -1;
+ if(o->pending || o->admitting) return 0;
+ if(gin_account_receive_state(o->receiver)!=GIN_CONNECT_READY ||
+    !gin_account_receive_drained(o->receiver) || gin_account_receive_peek(o->receiver))return 0;
+ if(window!=SIZE_MAX && o->suspended[window]) return 0;
+ status=gin_account_dispatch_hot_status(o->dispatcher,o->receiver,o->registry,&o->scope,o->generation,window);
+ if(status.code!=GIN_SESSION_OK || status.proposal_pending ||
+    (window!=SIZE_MAX && !status.window_admitted)) {o->result.code=GIN_ACCOUNT_OWNER_DISPATCH;return -1;}
+ if(window!=SIZE_MAX && window>=o->cold_windows) {
+  struct gin_http_control stop={boundary,o,0};
+  if(!o->ready[window] || !o->handoffs[window]) return 0;
+  o->contexts[window].stop=&stop;
+  o->result.focused=gin_account_history_handoff_check(o->handoffs[window],&o->contexts[window],1);
+  o->contexts[window].stop=NULL;
+  if(o->result.focused==GIN_HISTORY_IGNORE) return 0;
+  if(o->result.focused!=GIN_HISTORY_OK) {
+   if(o->result.code==GIN_ACCOUNT_OWNER_OK && !o->result.stopped)o->result.code=GIN_ACCOUNT_OWNER_HISTORY;
+   return -1;
+  }
+ }
+ return 1;
+}
+static int suspend_part(struct owner *o,int64_t network,const char *target)
+{
+ struct gin_name name;size_t i;
+ const struct gin_topology_network *n=NULL;
+ for(i=0;i<gin_account_registry_network_count(o->registry);i++) {
+  n=gin_account_registry_network_at(o->registry,i);if(n->id==network)break;
+ }
+ if(i==gin_account_registry_network_count(o->registry) ||
+    gin_name_prepare(n->slug,target,o->in->chantypes,&name)<0)return -1;
+ for(i=0;i<gin_account_registry_window_count(o->registry);i++) {
+  const struct gin_topology_window *w=gin_account_registry_window_at(o->registry,i);
+  if(w->network_id==network && w->role==GIN_REMOTE_CHANNEL &&
+     !strcmp(w->name.canonical_target,name.canonical_target))o->suspended[i]=1;
+ }
+ return 0;
+}
 static struct gin_account_owner_result run(const struct gin_account_owner_input *in,struct gin_account_fifo_result *fifo)
 {
  struct owner o;
@@ -331,9 +396,10 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
  int64_t anchors[GIN_CONNECT_TOPICS_MAX];
  struct gin_http_control control={boundary,&o,0};
  struct gin_input parsers[64];
- unsigned wait=0;size_t nc,wc,i,j,count=0;
+ unsigned wait=0;size_t nc,wc,i,j,count=0,sweep,input_cursor=0;
  uint64_t query_pending=0;
  memset(&o,0,sizeof(o));o.in=in;o.starting=1;o.result.code=GIN_ACCOUNT_OWNER_INVALID;
+ o.active_window=SIZE_MAX;o.query_window=SIZE_MAX;
  memset(parsers,0,sizeof(parsers));
  if(!in || !in->root || !in->plan || !in->topology || !in->settings ||
     !in->credential || !in->chantypes || in->encryption!=GIN_RENDER_MODE_PLAIN ||
@@ -406,7 +472,7 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
   if(o.result.output.code!=GIN_CHECKPOINT_OK) {o.result.code=GIN_ACCOUNT_OWNER_OUTPUT;goto done;}
  }
  {struct gin_account_history_bootstrap_input b={receiver,dispatcher,output,in->plan,in->topology,&in->settings->http,&in->settings->policy,in->credential,in->chantypes,in->encryption,&control};
-  struct gin_account_history_bootstrap_owner owner={&o.scope,bootstrap_inventory,bootstrap_live,&o};
+  struct gin_account_history_bootstrap_owner owner={&o.scope,bootstrap_inventory,bootstrap_live,&o,lifecycle_change};
   o.result.history=gin_account_history_bootstrap_controlled(&b,&owner);
   o.result.cleanup_failed|=o.result.history.cleanup_failed;
   o.result.quarantined|=o.result.history.quarantined;
@@ -429,6 +495,11 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
   if(advance_admission(&o)) goto done;
   if(drain(&o)) goto done;
   query_take(receiver,fifo,&query_pending);
+  if(o.query_command_id && o.query_window!=SIZE_MAX && o.suspended[o.query_window]) {
+   fifo->query_submission_id=o.query_command_id;fifo->has_query_submission=1;
+   fifo->query_submission_code=GIN_QUERY_UNAVAILABLE;
+   fifo->query_unsubmitted_id=o.query_command_id;o.query_command_id=0;
+  }
   if(o.query_command_id && !o.pending && !o.admitting) {
    const struct gin_topology_network *n=gin_account_plan_network_at(in->plan,o.query_network);
    if(boundary(&o,&wait)) goto done;
@@ -447,67 +518,72 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
   if(query_pending || o.pending || o.admitting) continue;
   /* One bounded parser step per descriptor per sweep; EOF/AGAIN never retry
    * inline. Borrow sinks without changing flags or opening the root lock. */
-  for(i=0;fifo && i<count;i++) {
+  for(sweep=0;fifo && sweep<o.count;sweep++) {
    struct gin_record record;enum gin_input_result ir;
-   int fd=i<nc?gin_account_sinks_network_input(sinks,i):gin_account_sinks_window_input(sinks,i-nc);
+   struct gin_command command;enum gin_command_code parsed;
+   const struct gin_topology_network *n;
+   const struct gin_topology_window *w;
+   struct gin_send_route route;struct gin_send_settings send_settings;
+   struct gin_http_control operation={send_tick,&o,0};
+   struct gin_root borrowed=*in->root;
+   int fd,guard;
+   i=input_cursor;input_cursor=(input_cursor+1u)%o.count;
    if(o.pending || o.admitting) break;
-   if(boundary(&o,&wait)) goto done;
+   guard=input_guard(&o,i,nc);
+   if(guard<0) goto done;
+   if(!guard) {if(o.pending || o.admitting)break;continue;}
+   fd=i<nc?gin_account_sinks_network_input(sinks,i):gin_account_sinks_window_input(sinks,i-nc);
    ir=gin_input_next(&parsers[i],fd,&record);
    if(ir==GIN_INPUT_ERROR) {o.result.code=GIN_ACCOUNT_OWNER_INVALID;goto done;}
-   if(ir==GIN_INPUT_LINE && i<nc) {
-    struct gin_command command;
-    const struct gin_topology_network *n=gin_account_plan_network_at(in->plan,i);
-    struct gin_send_route route;
-    struct gin_send_settings send_settings;
-    struct gin_http_control joining={send_tick,&o,0};
-    struct gin_root borrowed=*in->root;
-    if(gin_command_parse(record.data,record.length,in->chantypes,&command)!=GIN_COMMAND_OK ||
-       (command.kind!=GIN_COMMAND_JOIN && command.kind!=GIN_COMMAND_PART && command.kind!=GIN_COMMAND_QUERY)) continue;
-    if(fifo->operations==UINT64_MAX) {o.result.code=GIN_ACCOUNT_OWNER_INVALID;goto done;}
-    if(command.kind==GIN_COMMAND_QUERY) {
-     fifo->operations++;
-     if(o.now>UINT64_MAX-5000u || command.length>GIN_COMMAND_NICK_MAX) {o.result.code=GIN_ACCOUNT_OWNER_INVALID;goto done;}
-     memcpy(o.query_nick,command.data,command.length+1u);o.query_network=i;
-     o.query_command_id=fifo->operations;o.query_deadline=o.now+5000u;
-     break;
-    }
-    route.network_slug=n->slug;route.wire_target=(const char *)command.data;
-    route.chantypes=in->chantypes;route.role=GIN_SEND_ROLE_CHANNEL;
-    route.mode=GIN_SEND_MODE_PLAIN;
-    send_settings.auth=in->settings->http;send_settings.protocol=in->settings->policy;
-    fifo->operations++;
-    /* Descriptor-only borrowed copy: no close, mutation or ownership transfer.
-     * Retain the actual typed outcome before even an orderly outer stop. */
-    fifo->control_terminal=command.kind==GIN_COMMAND_PART ?
-     gin_control_part_controlled(&borrowed,&send_settings,in->credential,&route,fifo->operations,&joining) :
-     gin_control_join_controlled(&borrowed,&send_settings,in->credential,&route,fifo->operations,&joining);
-    fifo->has_control_terminal=1;
-    if(boundary(&o,&wait) || o.result.code!=GIN_ACCOUNT_OWNER_OK || o.result.terminal) goto done;
+   if(ir==GIN_INPUT_REJECTED) {
+    fifo->rejected++;fifo->command=GIN_COMMAND_INVALID;o.result.code=GIN_ACCOUNT_OWNER_INPUT;goto done;
    }
-   if(ir==GIN_INPUT_LINE && i>=nc) {
-    const struct gin_topology_window *w=gin_account_plan_window_at(in->plan,i-nc);
-    const struct gin_topology_network *n;
-    struct gin_send_route route;struct gin_send_settings send_settings;
-    struct gin_http_control sending={send_tick,&o,0};
-    if((w->role!=GIN_REMOTE_CHANNEL && w->role!=GIN_REMOTE_QUERY) || record.data[0]=='/') continue;
-    for(j=0;j<nc;j++) if(gin_account_plan_network_at(in->plan,j)->id==w->network_id) break;
-    if(j==nc || fifo->operations==UINT64_MAX) {o.result.code=GIN_ACCOUNT_OWNER_INVALID;goto done;}
-    n=gin_account_plan_network_at(in->plan,j);
-    route.network_slug=n->slug;route.wire_target=w->name.original_wire_target;
-    route.chantypes=in->chantypes;
+   if(ir!=GIN_INPUT_LINE) continue;
+   parsed=gin_command_parse(record.data,record.length,in->chantypes,&command);
+   if(parsed!=GIN_COMMAND_OK || (i<nc && command.kind==GIN_COMMAND_SEND)) {
+    fifo->rejected++;fifo->command=parsed==GIN_COMMAND_OK?GIN_COMMAND_UNSUPPORTED:parsed;
+    o.result.code=GIN_ACCOUNT_OWNER_INPUT;goto done;
+   }
+   w=i<nc?NULL:gin_account_registry_window_at(o.registry,i-nc);
+   j=i;
+   if(w)for(j=0;j<nc && gin_account_registry_network_at(o.registry,j)->id!=w->network_id;j++) { }
+   if(j>=nc || (w && w->role!=GIN_REMOTE_CHANNEL && w->role!=GIN_REMOTE_QUERY)) {o.result.code=GIN_ACCOUNT_OWNER_INVALID;goto done;}
+   n=gin_account_registry_network_at(o.registry,j);
+   if(fifo->operations==UINT64_MAX) {o.result.code=GIN_ACCOUNT_OWNER_INVALID;goto done;}
+   fifo->operations++;
+   if(command.kind==GIN_COMMAND_QUERY) {
+    if(o.now>UINT64_MAX-5000u || command.length>GIN_COMMAND_NICK_MAX) {o.result.code=GIN_ACCOUNT_OWNER_INVALID;goto done;}
+    memcpy(o.query_nick,command.data,command.length+1u);o.query_network=j;
+    o.query_window=i<nc?SIZE_MAX:i-nc;
+    o.query_command_id=fifo->operations;o.query_deadline=o.now+5000u;break;
+   }
+   route.network_slug=n->slug;route.chantypes=in->chantypes;route.mode=GIN_SEND_MODE_PLAIN;
+   send_settings.auth=in->settings->http;send_settings.protocol=in->settings->policy;
+   if(command.kind==GIN_COMMAND_SEND) {
+    route.wire_target=w->name.original_wire_target;
     route.role=w->role==GIN_REMOTE_CHANNEL?GIN_SEND_ROLE_CHANNEL:GIN_SEND_ROLE_QUERY;
-    route.mode=GIN_SEND_MODE_PLAIN;
-    send_settings.auth=in->settings->http;send_settings.protocol=in->settings->policy;
-    fifo->operations++;
-    /* Publish the actual result before any outer stop/error branch. */
-    fifo->terminal=gin_send_plain_controlled(in->root,&send_settings,in->credential,&route,fifo->operations,record.data,record.length,&sending);
+    o.active_window=i-nc;
+    fifo->terminal=gin_send_plain_controlled(in->root,&send_settings,in->credential,&route,
+      fifo->operations,command.data,command.length,&operation);
     fifo->has_terminal=1;
-    if(boundary(&o,&wait) || o.result.code!=GIN_ACCOUNT_OWNER_OK || o.result.terminal) goto done;
+   } else {
+    route.wire_target=(const char *)command.data;route.role=GIN_SEND_ROLE_CHANNEL;
+    if(command.kind==GIN_COMMAND_PART && suspend_part(&o,n->id,route.wire_target)) {o.result.code=GIN_ACCOUNT_OWNER_INVALID;goto done;}
+    fifo->control_terminal=command.kind==GIN_COMMAND_PART ?
+     gin_control_part_controlled(&borrowed,&send_settings,in->credential,&route,fifo->operations,&operation) :
+     gin_control_join_controlled(&borrowed,&send_settings,in->credential,&route,fifo->operations,&operation);
+    fifo->has_control_terminal=1;
+    /* A JOINED processed during PART's preflight/HTTP cannot authorize later
+     * input. Conservatively require a new checked transition after return,
+     * also for failed/uncertain PART; never infer membership from its receipt. */
+    if(command.kind==GIN_COMMAND_PART && suspend_part(&o,n->id,route.wire_target)) {o.result.code=GIN_ACCOUNT_OWNER_INVALID;goto done;}
    }
+   o.active_window=SIZE_MAX;
+   if(boundary(&o,&wait) || o.result.code!=GIN_ACCOUNT_OWNER_OK || o.result.terminal) goto done;
   }
  }
  done:
- if(fifo)fifo->query_unsubmitted_id=o.query_command_id;
+ if(fifo && o.query_command_id)fifo->query_unsubmitted_id=o.query_command_id;
  /* Every early service/drain/stop exit converges here. Preserve an already
   * completed receipt first; close only resolves a still-pending operation. */
  query_take(receiver,fifo,&query_pending);

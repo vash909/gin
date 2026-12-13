@@ -327,6 +327,7 @@ check-account-components: $(ACCOUNT_COMPONENT_TARGETS)
 	.build/test_account_receive_control
 	$(PYTHON) tests/test_account_cli.py
 	$(PYTHON) -m unittest discover -s tests -p test_account_dynamic.py -v
+	$(PYTHON) -m unittest discover -s tests -p test_account_dynamic_fifo.py -v
 	GIN_ACCOUNT_CLI_BINARY="$${PWD}/.build/gin" $(PYTHON) -m unittest discover -s tests -p test_account_fifo_send.py -v
 	GIN_FIFO_OBSERVER=1 GIN_ACCOUNT_CLI_BINARY="$${PWD}/.build/gin_account_fifo_observer" $(PYTHON) -m unittest discover -s tests -p test_account_fifo_send.py -v
 	GIN_ACCOUNT_CLI_BINARY="$${PWD}/.build/gin" $(PYTHON) -m unittest discover -s tests -p test_account_network_fifo.py -v
@@ -653,6 +654,7 @@ check: $(CHECK_TARGETS)
 	.build/test_account_receive_control
 	$(PYTHON) tests/test_account_cli.py
 	$(PYTHON) -m unittest discover -s tests -p test_account_dynamic.py -v
+	$(PYTHON) -m unittest discover -s tests -p test_account_dynamic_fifo.py -v
 	GIN_ACCOUNT_CLI_BINARY="$${PWD}/.build/gin" $(PYTHON) -m unittest discover -s tests -p test_account_fifo_send.py -v
 	GIN_FIFO_OBSERVER=1 GIN_ACCOUNT_CLI_BINARY="$${PWD}/.build/gin_account_fifo_observer" $(PYTHON) -m unittest discover -s tests -p test_account_fifo_send.py -v
 	GIN_ACCOUNT_CLI_BINARY="$${PWD}/.build/gin" $(PYTHON) -m unittest discover -s tests -p test_account_network_fifo.py -v
@@ -1029,6 +1031,7 @@ ACCOUNT_CLI_CONTROL_LINK = $(ACCOUNT_CLI_CONTROL_SUPPORT:src/interactive_login.c
 check-account-cli: .build/gin .build/account_cli_control_driver .build/gin_account_admission_observer
 	$(PYTHON) tests/test_account_cli.py
 	$(PYTHON) -m unittest discover -s tests -p test_account_dynamic.py -v
+	$(PYTHON) -m unittest discover -s tests -p test_account_dynamic_fifo.py -v
 
 # Private observer includes account_owner.c; never link the owner twice.
 FIFO_PRODUCTION_SOURCES = src/gin.c $(SESSION_SOURCES) $(HISTORY_SOURCES) src/command.c src/control.c src/send.c src/send_payload.c src/send_reply.c src/render.c src/render_escape.c src/render_time.c src/fs.c src/config.c src/naming.c src/input.c src/runtime.c src/http.c src/auth.c src/protocol.c src/protocol_parse.c src/credential.c src/topology.c src/topology_fetch.c src/topology_lookup.c src/phoenix.c src/phoenix_stream.c src/phoenix_refs.c src/connect.c src/liveness_backoff.c src/connect_protocols.c src/connect_topic.c src/account_owner.c src/account_history_one.c src/account_history_handoff.c src/account_history_bootstrap.c src/account_output.c src/account_dispatch.c src/account_receive.c src/account_plan.c src/account_naming.c src/account_sinks.c src/account_registry.c src/account_fs.c src/account_root.c src/account_cli.c src/account_discovery.c src/interactive_login.c src/terminal_password.c
@@ -1614,6 +1617,8 @@ ADMISSION_OBSERVER_SOURCES = $(ADMISSION_OBSERVER_OWNER:src/account_cli.c=)
 .PHONY: check-account-dynamic check-account-dynamic-valgrind
 check-account-dynamic: .build/gin .build/gin_account_admission_observer
 	$(PYTHON) -m unittest discover -s tests -p test_account_dynamic.py -v
+	$(PYTHON) -m unittest discover -s tests -p test_account_dynamic_fifo.py -v
 
 check-account-dynamic-valgrind: .build/gin .build/gin_account_admission_observer
 	GIN_ACCOUNT_DYNAMIC_SETUP_PROFILE=instrumented-positive GIN_ACCOUNT_DYNAMIC_PREFIX='valgrind --trace-children=yes --error-exitcode=99 --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all --log-file=.build/dynamic-valgrind.%p.log' $(PYTHON) -m unittest discover -s tests -p test_account_dynamic.py -v
+	GIN_ACCOUNT_DYNAMIC_SETUP_PROFILE=instrumented-positive GIN_ACCOUNT_DYNAMIC_PREFIX='valgrind --trace-children=yes --error-exitcode=99 --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all --log-file=.build/dynamic-valgrind.%p.log' $(PYTHON) -m unittest discover -s tests -p test_account_dynamic_fifo.py -v

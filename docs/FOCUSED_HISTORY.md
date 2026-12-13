@@ -4,7 +4,7 @@ This private component finishes one newly admitted QUERY's bounded history and
 its guarded transition to ordinary LIVE projection. It builds on 18.4.1's
 resources. It does not itself create an input parser, authorize live Grappa
 traffic or declare the beta complete. The [18.4.3 serialized account owner](DYNAMIC_ADMISSION.md)
-now composes it; new-window FIFO parser lifecycle remains roadmap 18.4.4.
+now composes it; [18.4.4](DYNAMIC_FIFO.md) connects actual new-window FIFO input.
 
 ## Recovery episode
 
@@ -74,8 +74,8 @@ The later serialized owner uses this sequence:
 The resource FIFOs and dispatcher routing flags already exist before history;
 they are not logical input readiness. These components never create or enable
 an input parser. Only an OK guarded successful handoff supplies the prerequisite
-for the owner to do so. Dynamic input parser wiring remains 18.4.4, not a
-property inferred from an open FIFO descriptor.
+for the owner to do so. The 18.4.4 owner now applies that guard to real parser
+reads; readiness is not inferred from an open FIFO descriptor.
 
 The fence has fixed bounded baseline storage and does not remember every later
 unique LIVE row. It does not provide global, cross-restart or exactly-once
