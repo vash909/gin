@@ -438,6 +438,29 @@ class DynamicFIFO(unittest.TestCase):
             self.assertEqual(state['records'], state['expected'])
             self.assertIsNone(process.poll())
 
+    def test_account_transport_loss_never_replays_pending_send(self):
+        operations = [
+            {'method': 'POST', 'target': '/networks/one/channels/Aaron/messages', 'body': {'body': 'pending'}},
+        ]
+        with self.client(operations) as (root, state, process, until, write):
+            self.admit(root, state, until)
+            root_peer = root / 'one/@peer/out'
+            root_aaron = root / 'one/@aaron/out'
+            saved_peer = root_peer.read_bytes()
+            saved_aaron = root_aaron.read_bytes()
+            write('one/@aaron/in', b'pending\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertEqual(process.wait(timeout=5), 1)
+            state['operation_cancelled'][0].set()
+            state['operation_release'][0].set()
+            self.assertEqual(len(state['operations']), 1)
+            self.assertEqual(state['records'], state['expected'])
+            self.assertTrue(root_peer.read_bytes().startswith(saved_peer))
+            self.assertTrue(root_aaron.read_bytes().startswith(saved_aaron))
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
