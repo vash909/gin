@@ -261,6 +261,8 @@ class DynamicAccount(unittest.TestCase):
                                 send([None, None, topic, 'event', {'kind': 'message', 'message': value}])
                             if attempt == 1:
                                 send([jr, None, USER, 'event', inventory(['Peer'])])
+                            elif attempt == 3 and reconnect_mode is not None:
+                                send([jr, None, USER, 'event', inventory(['Peer', 'Aaron'])])
                         stream.settimeout(.02)
                         begun = mode == 'startup-inventory'
                         acknowledged = held = late = extended = held2 = metadata = False
