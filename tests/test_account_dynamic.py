@@ -144,6 +144,8 @@ class DynamicAccount(unittest.TestCase):
         expected = EXPECTED[:11]
         for target in targets:
             expected += [('GET', p) for p in ('/api/config', '/me', path(target))]
+        if reconnect_mode == 'real':
+            expected += [('GET', WS), ('GET', WS + '/api/config'), ('GET', WS + '/me')]
         for operation in operations:
             expected += [('GET', '/api/config'), ('GET', '/me'),
                          (operation['method'], operation['target'])]
