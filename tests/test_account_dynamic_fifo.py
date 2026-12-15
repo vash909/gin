@@ -35,7 +35,7 @@ class DynamicFIFO(unittest.TestCase):
         test_http.HTTPTests.tearDownClass.__func__(cls)
 
     @contextlib.contextmanager
-    def client(self, operations=(), channels=(), mode=None, observed=False, query_gate=False):
+    def client(self, operations=(), channels=(), mode=None, observed=False, query_gate=False, reconnect_mode=None):
         with tempfile.TemporaryDirectory(prefix='gin-fifo-life-', dir=ROOT / '.build') as tmp:
             root = Path(tmp) / 'irc'
             master, slave = pty.openpty()
@@ -52,7 +52,7 @@ class DynamicFIFO(unittest.TestCase):
                 fcntl.fcntl(gate_r, fcntl.F_SETFL, fcntl.fcntl(gate_r, fcntl.F_GETFL) | os.O_NONBLOCK)
                 descriptors += [gate_r, gate_w]
             try:
-                with self.fixture(mode or ('lifecycle' if channels else 'fifo'), operations, channels) as (state, origin):
+                with self.fixture(mode or ('lifecycle' if channels else 'fifo'), operations, channels, reconnect_mode) as (state, origin):
                     binary = ROOT / ('.build/gin_account_admission_observer' if observed or dynamic.SETUP_PROFILE else '.build/gin')
                     env = dict(os.environ, GIN_ADMISSION_STATUS_FD=str(status_w))
                     if observed: env['GIN_ADMISSION_OPERATIONS'] = '1'

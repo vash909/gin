@@ -130,7 +130,7 @@ class DynamicAccount(unittest.TestCase):
         test_http.HTTPTests.tearDownClass.__func__(cls)
 
     @contextlib.contextmanager
-    def fixture(self, mode='observed', operations=(), channels=()):
+    def fixture(self, mode='observed', operations=(), channels=(), reconnect_mode=None):
         explicit = mode.startswith('explicit') or mode in ('heartbeat-query', 'cancel-command', 'fifo-query')
         targets = ['$server', *channels, 'Peer', 'Aaron']
         if mode in ('lifecycle', 'cold-kicked'):
@@ -205,7 +205,10 @@ class DynamicAccount(unittest.TestCase):
                         assert headers['Sec-WebSocket-Protocol'] == 'phoenix,base64url.bearer.phx.' + token
                         state['ws'] += 1
                         attempt = state['ws']
-                        assert attempt <= 2
+                        if reconnect_mode == 'real':
+                            assert attempt <= 3
+                        else:
+                            assert attempt <= 2
                         if attempt == 2:
                             assert state['eof'] == [1]
                         accept = base64.b64encode(hashlib.sha1((headers['Sec-WebSocket-Key'] +
