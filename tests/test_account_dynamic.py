@@ -261,7 +261,7 @@ class DynamicAccount(unittest.TestCase):
                                 send([None, None, topic, 'event', {'kind': 'message', 'message': value}])
                             if attempt == 1:
                                 send([jr, None, USER, 'event', inventory(['Peer'])])
-                            elif attempt == 3 and reconnect_mode is not None:
+                            elif (attempt == 3 and reconnect_mode == 'real' and topic == USER):
                                 send([jr, None, USER, 'event', inventory(['Peer', 'Aaron'])])
                         stream.settimeout(.02)
                         begun = mode == 'startup-inventory'
@@ -270,7 +270,7 @@ class DynamicAccount(unittest.TestCase):
                         pending2 = None
                         query_pending = None
                         while not stop.is_set():
-                            if attempt == 2:
+                            if (attempt == 2 or (attempt == 3 and reconnect_mode == 'real')):
                                 for _ in range(16):
                                     try:
                                         event = state['events'].get_nowait()
@@ -282,6 +282,7 @@ class DynamicAccount(unittest.TestCase):
                                         sent.set()
                                     else:
                                         send(event)
+                            if (attempt == 2):
                                 if state['begin'].is_set() and not begun and (not explicit or mode == 'fifo-query'):
                                     peers = (['Peer', 'Aaron', 'Zulu'] if mode == 'batch' else
                                              ['Aaron'] if mode == 'removal' else ['Peer', 'Aaron'])
