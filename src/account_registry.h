@@ -51,4 +51,5 @@ const struct gin_connect_subscription *gin_account_registry_source_at(const stru
 enum gin_account_registry_code gin_account_registry_apply(struct gin_account_registry *,
     const struct gin_topology *, const struct gin_account_registry_scope *,
     struct gin_account_registry_delta *out);
+int gin_account_registry_rebind(struct gin_account_registry *r, uint64_t previous, uint64_t next);
 #endif

@@ -508,6 +508,22 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
       o.result.receive = gin_account_receive_start(receiver);
       if(o.result.receive != GIN_CONNECT_OK) goto done;
       o.result.code = GIN_ACCOUNT_OWNER_OK;
+      o.starting = 1;
+      o.deadline = o.now + 15000u;
+      while (gin_account_receive_state(receiver) != GIN_CONNECT_READY || !gin_account_receive_peek(receiver)) {
+          if (service(&o, receiver, 10)) goto done;
+      }
+      o.starting = 0;
+      if (!gin_account_dispatch_rebind(dispatcher)) {
+          o.result.code = GIN_ACCOUNT_OWNER_DISPATCH;
+          goto done;
+      }
+      o.scope = *gin_account_registry_scope(o.registry);
+      if (drain(&o)) goto done;
+      if (!o.pending) {
+          o.result.code = GIN_ACCOUNT_OWNER_DISPATCH;
+          goto done;
+      }
       continue;
   }
   query_take(receiver,fifo,&query_pending);

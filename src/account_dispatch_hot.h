@@ -64,4 +64,5 @@ struct gin_account_window_change {
 enum gin_session_code gin_account_dispatch_next_inventory_lifecycle(struct gin_account_dispatch *,
  struct gin_account_destination *,struct gin_render_record **,struct gin_history_page **,
  struct gin_account_inventory **,struct gin_account_window_change *);
+int gin_account_dispatch_rebind(struct gin_account_dispatch *d);
 #endif

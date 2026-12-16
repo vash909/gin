@@ -470,6 +470,19 @@ class DynamicFIFO(unittest.TestCase):
             self.assertTrue(until(lambda: state['ws'] == 3), 'GIN_RECONNECT_UPGRADE')
             self.assertIsNone(process.poll())
 
+    def test_beta_reconnect_inventory(self):
+        with self.client([{'method': 'POST', 'target': '/networks/one/channels/Peer/messages', 'body': {'body': 'unrelated'}}], reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            self.assertIsNone(process.poll())
+            write('one/@peer/in', b'unrelated\n')
+            entered = until(state['operation_entered'][0].is_set)
+            state['operation_release'][0].set()
+            self.assertTrue(entered and sum((1 for topic, ref in state['joins'] if topic == dynamic.NEW)) == 2, msg='GIN_RECONNECT_INVENTORY')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
