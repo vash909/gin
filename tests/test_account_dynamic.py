@@ -229,7 +229,12 @@ class DynamicAccount(unittest.TestCase):
                             send([None, None, NETWORK + '/channel:' + peer.lower(),
                                   'event', {'kind': 'message', 'message': row(peer, ident)}])
 
-                        topics = [USER] if attempt == 1 else runtime_topics
+                        if attempt == 1:
+                            topics = [USER]
+                        elif attempt == 3 and reconnect_mode == 'real':
+                            topics = runtime_topics + [NEW]
+                        else:
+                            topics = runtime_topics
                         for topic in topics:
                             frame = None
                             while frame is None:
@@ -237,6 +242,10 @@ class DynamicAccount(unittest.TestCase):
                                 if frame is not None:
                                     break
                                 block = stream.recv(16384)
+                                if not block and not buffered and attempt == 3 and reconnect_mode == 'real' and state['shutdown_requested'].is_set():
+                                    state['eof'].append(attempt)
+                                    state['wss_closed'].set()
+                                    return
                                 assert block, 'join EOF'
                                 buffered.extend(block)
                             assert frame[0] == 1 and frame[1]
