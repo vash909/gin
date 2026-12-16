@@ -391,12 +391,13 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
  struct gin_account_sinks *sinks=NULL;
  struct gin_account_output *output=NULL;
  struct gin_connect_settings settings;
- const struct gin_liveness_settings heartbeat={30000u,10000u,1000u,30000u,0};
+ const struct gin_liveness_settings heartbeat={30000u,10000u,1000u,30000u,1};
  struct gin_account_destination destinations[GIN_CONNECT_TOPICS_MAX];
  int64_t anchors[GIN_CONNECT_TOPICS_MAX];
  struct gin_http_control control={boundary,&o,0};
  struct gin_input parsers[64];
  unsigned wait=0;size_t nc,wc,i,j,count=0,sweep,input_cursor=0;
+ int reconnected = 0;
  uint64_t query_pending=0;
  memset(&o,0,sizeof(o));o.in=in;o.starting=1;o.result.code=GIN_ACCOUNT_OWNER_INVALID;
  o.active_window=SIZE_MAX;o.query_window=SIZE_MAX;
@@ -490,7 +491,25 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
   if(advance_admission(&o)) goto done;
   if(drain(&o)) goto done;
   if(o.pending) continue;
-  if(service(&o,receiver,10)) goto done;
+  if(service(&o,receiver,10)) {
+  recover_peer:
+      if(o.result.code != GIN_ACCOUNT_OWNER_RECEIVE ||
+         o.result.receive != GIN_CONNECT_CLOSED ||
+         gin_account_receive_liveness_status(receiver).reason != GIN_LIVENESS_REASON_PEER_CLOSE ||
+         reconnected || o.pending || o.admitting || query_pending ||
+         o.query_command_id || o.result.stopped || boundary(&o,&wait)) goto done;
+      reconnected = 1;
+      unsigned i;
+      const struct timespec delay = {0, 10000000L};
+      for (i = 0; i < 120 && gin_account_receive_liveness_status(receiver).retry_wait_ms > 0; i++) {
+          if (boundary(&o, &wait)) goto done;
+          nanosleep(&delay, NULL);
+      }
+      o.result.receive = gin_account_receive_start(receiver);
+      if(o.result.receive != GIN_CONNECT_OK) goto done;
+      o.result.code = GIN_ACCOUNT_OWNER_OK;
+      continue;
+  }
   query_take(receiver,fifo,&query_pending);
   if(advance_admission(&o)) goto done;
   if(drain(&o)) goto done;
@@ -530,7 +549,7 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
    i=input_cursor;input_cursor=(input_cursor+1u)%o.count;
    if(o.pending || o.admitting) break;
    guard=input_guard(&o,i,nc);
-   if(guard<0) goto done;
+   if(guard<0) goto recover_peer;
    if(!guard) {if(o.pending || o.admitting)break;continue;}
    fd=i<nc?gin_account_sinks_network_input(sinks,i):gin_account_sinks_window_input(sinks,i-nc);
    ir=gin_input_next(&parsers[i],fd,&record);

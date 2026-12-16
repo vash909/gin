@@ -461,6 +461,15 @@ class DynamicFIFO(unittest.TestCase):
             self.assertTrue(root_peer.read_bytes().startswith(saved_peer))
             self.assertTrue(root_aaron.read_bytes().startswith(saved_aaron))
 
+    def test_beta_reconnect_upgrade(self):
+        with self.client(reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3), 'GIN_RECONNECT_UPGRADE')
+            self.assertIsNone(process.poll())
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
