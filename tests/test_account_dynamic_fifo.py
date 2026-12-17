@@ -499,6 +499,21 @@ class DynamicFIFO(unittest.TestCase):
             self.assertTrue(until(lambda: dynamic.line(813) in (root / 'one/@aaron/out').read_bytes()), msg='GIN_RECONNECT_ROUTE')
             self.assertNotIn(dynamic.line(813), (root / 'one/@peer/out').read_bytes())
 
+    def test_beta_reconnect_peer_inode(self):
+        with self.client(reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            fifo = root / 'one/@peer/in'
+            saved = fifo.stat()
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            self.assertIsNone(process.poll())
+            state['events'].put_nowait([None, None, dynamic.NEW, 'event', {'kind': 'message', 'message': dynamic.row('Aaron', 813)}])
+            self.assertTrue(until(lambda: dynamic.line(813) in (root / 'one/@aaron/out').read_bytes()))
+            self.assertNotIn(dynamic.line(813), (root / 'one/@peer/out').read_bytes())
+            self.assertTrue(saved.st_dev == fifo.stat().st_dev and saved.st_ino == fifo.stat().st_ino, msg='GIN_RECONNECT_PEER_INODE')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
