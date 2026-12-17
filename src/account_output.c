@@ -313,3 +313,22 @@ struct gin_account_output_hot_result gin_account_output_hot_status(
  errno=saved_errno;
  return r;
 }
+
+int gin_account_output_rebind(struct gin_account_output *h)
+{
+    if (!h || !h->registry) return 0;
+    if (h->hot_failed) return 0;
+
+    const struct gin_account_registry_scope *s = gin_account_registry_scope(h->registry);
+    if (!s || s->epoch <= h->epoch || gin_account_receive_epoch(h->receiver) != s->epoch) return 0;
+
+    h->epoch = s->epoch;
+
+    if (hot_authority(h, h->registry, s, gin_account_registry_generation(h->registry)).code != GIN_CHECKPOINT_OK) return 0;
+
+    for (size_t i = 0; i < h->count; i++) {
+        h->entries[i].scope.socket_epoch = h->epoch;
+    }
+
+    return 1;
+}

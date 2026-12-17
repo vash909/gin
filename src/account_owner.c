@@ -519,6 +519,10 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
           goto done;
       }
       o.scope = *gin_account_registry_scope(o.registry);
+      if (gin_account_sinks_rebind(sinks) == 0 || gin_account_output_rebind(output) == 0) {
+          o.result.code = GIN_ACCOUNT_OWNER_OUTPUT;
+          goto done;
+      }
       if (drain(&o)) goto done;
       if (!o.pending) {
           o.result.code = GIN_ACCOUNT_OWNER_DISPATCH;

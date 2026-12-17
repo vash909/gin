@@ -425,3 +425,27 @@ gin_account_sinks_hot_append(struct gin_account_sinks *s,
     r=hot_result(s,GIN_ACCOUNT_SINKS_HOT_OK); r.added=true;
     r.paths_attempted=fs.mutation_attempted != 0; return r;
 }
+
+int gin_account_sinks_rebind(struct gin_account_sinks *s) {
+    if (!s || !s->registry || s->hot_failed)
+        return 0;
+
+    const struct gin_account_registry_scope *next = gin_account_registry_scope(s->registry);
+    if (!next || next->epoch <= s->scope.epoch)
+        return 0;
+
+    struct gin_account_registry_scope copy = s->scope;
+    copy.epoch = next->epoch;
+
+    if (!hot_scope_equal(&copy, next))
+        return 0;
+
+    if (!hot_prefix(s, s->registry, 0))
+        return 0;
+
+    if (hot_root_check(s, next).code != GIN_ACCOUNT_SINKS_HOT_OK)
+        return 0;
+
+    s->scope.epoch = next->epoch;
+    return 1;
+}

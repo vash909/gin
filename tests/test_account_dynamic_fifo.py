@@ -483,6 +483,22 @@ class DynamicFIFO(unittest.TestCase):
             state['operation_release'][0].set()
             self.assertTrue(entered and sum((1 for topic, ref in state['joins'] if topic == dynamic.NEW)) == 2, msg='GIN_RECONNECT_INVENTORY')
 
+    def test_beta_reconnect_route(self):
+        with self.client(reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            self.assertIsNone(process.poll())
+
+            # Enqueue the event list after upgrade
+            state['events'].put_nowait([None, None, dynamic.NEW, 'event', {'kind': 'message', 'message': dynamic.row('Aaron', 813)}])
+
+            # Verify the message was delivered through the revalidated route
+            self.assertTrue(until(lambda: dynamic.line(813) in (root / 'one/@aaron/out').read_bytes()), msg='GIN_RECONNECT_ROUTE')
+            self.assertNotIn(dynamic.line(813), (root / 'one/@peer/out').read_bytes())
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
