@@ -18,6 +18,17 @@ static void *handoff_malloc(size_t n){return allocation_fail?NULL:malloc(n);}
 #undef malloc
 /* This unit proves ownership/classification, not live authority. The composed
  * owner and HTTPS/WSS fixtures exercise the actual current-context guard. */
+const struct gin_account_registry_scope *gin_account_registry_scope(const struct gin_account_registry *r)
+{
+	(void)r;
+	return NULL;
+}
+
+uint64_t gin_account_receive_epoch(const struct gin_account_receive *r)
+{
+	(void)r;
+	return 0;
+}
 enum gin_history_code gin_account_history_one_current(const struct gin_account_history_one_input *in,
  uint64_t *last,struct gin_history_scope *scope)
 {(void)in;(void)last;if(!current_scope)return GIN_HISTORY_INVALID;*scope=*current_scope;return current_code;}
