@@ -415,6 +415,9 @@ class DynamicAccount(unittest.TestCase):
                                 state['joined'].set()
                             else:
                                 assert topic == 'phoenix' and event == 'heartbeat' and value == {}
+                                if mode == 'fifo-heartbeat' and attempt == 2:
+                                    state['heartbeat_ack'].set()
+                                    continue
                                 send([None, ref, topic, 'phx_reply', {'status': 'ok', 'response': {}}])
                                 if query_pending:
                                     state['heartbeat_query'].set()

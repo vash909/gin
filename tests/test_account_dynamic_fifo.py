@@ -676,6 +676,13 @@ class DynamicFIFO(unittest.TestCase):
             self.assertEqual(state['ws'], 2)
             self.assertEqual(state['records'], state['expected'], msg='GIN_RECONNECT_EXPIRY')
 
+    def test_beta_reconnect_heartbeat(self):
+        with self.client(mode='fifo-heartbeat') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            self.assertTrue(state['heartbeat_ack'].wait(40))
+            self.assertEqual(process.wait(timeout=16), 1, msg='GIN_RECONNECT_HEARTBEAT')
+            self.assertEqual(state['records'], state['expected'])
+
 
 
 
