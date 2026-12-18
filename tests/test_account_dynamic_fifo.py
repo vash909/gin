@@ -575,6 +575,21 @@ class DynamicFIFO(unittest.TestCase):
             self.assertEqual(process.wait(timeout=5), 1)
             self.assertEqual(state['operations'], [], msg='GIN_RECONNECT_CONFLICT')
 
+    def test_beta_reconnect_encrypted(self):
+        with self.client(reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            self.assertIsNone(process.poll())
+            self.assertTrue(until(lambda: sum((1 for item in state['joins'] if item[0] == dynamic.NEW)) == 2))
+            old, new = [item[1] for item in state['joins'] if item[0] == dynamic.NEW]
+            self.assertNotEqual(old, new)
+            state['events'].put_nowait([new, None, dynamic.NEW, 'event', {'kind': 'e2e_message', 'body': 'PrivateSentinel928'}])
+            self.assertEqual(process.wait(timeout=5), 1)
+            self.assertNotIn(b'PrivateSentinel928', b''.join((p.read_bytes() for p in root.rglob('out') if p.is_file())), msg='GIN_RECONNECT_ENCRYPTED')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
