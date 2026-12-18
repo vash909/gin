@@ -683,6 +683,20 @@ class DynamicFIFO(unittest.TestCase):
             self.assertEqual(process.wait(timeout=16), 1, msg='GIN_RECONNECT_HEARTBEAT')
             self.assertEqual(state['records'], state['expected'])
 
+    def test_beta_reconnect_history(self):
+        with self.client(mode='fifo-history', reconnect_mode='real') as (root, state, process, until, write):
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            self.assertIsNone(process.poll())
+            self.assertTrue(until(state['joined'].is_set))
+            state['ack'].set()
+            self.assertTrue(until(state['http'].is_set))
+            state['release'].set()
+            self.assertTrue(until(lambda: (root / 'one/@aaron/out').read_bytes() == dynamic.line(10) + dynamic.line(20)), msg='GIN_RECONNECT_HISTORY')
+            self.assertEqual(state['records'], state['expected'])
+
 
 
 

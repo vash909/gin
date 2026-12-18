@@ -144,7 +144,9 @@ class DynamicAccount(unittest.TestCase):
         expected = EXPECTED[:11]
         for target in targets:
             expected += [('GET', p) for p in ('/api/config', '/me', path(target))]
-        if reconnect_mode == 'real' and mode != 'fifo-replay':
+        if mode == 'fifo-history':
+            expected[-3:-3] = EXPECTED[8:11]
+        elif reconnect_mode == 'real' and mode != 'fifo-replay':
             expected += EXPECTED[8:11]
             if mode == 'fifo-expiry':
                 expected.pop()
@@ -239,7 +241,7 @@ class DynamicAccount(unittest.TestCase):
                         if attempt == 1:
                             topics = [USER]
                         elif attempt == 3 and reconnect_mode == 'real':
-                            topics = runtime_topics + [NEW]
+                            topics = runtime_topics if mode == 'fifo-history' else runtime_topics + [NEW]
                         else:
                             topics = runtime_topics
                         for topic in topics:
@@ -298,7 +300,7 @@ class DynamicAccount(unittest.TestCase):
                                         sent.set()
                                     else:
                                         send(event)
-                            if (attempt == 2):
+                            if attempt == 2 or (attempt == 3 and mode == 'fifo-history'):
                                 if state['begin'].is_set() and not begun and (not explicit or mode == 'fifo-query'):
                                     peers = (['Peer', 'Aaron', 'Zulu'] if mode == 'batch' else
                                              ['Aaron'] if mode == 'removal' else ['Peer', 'Aaron'])
@@ -319,7 +321,8 @@ class DynamicAccount(unittest.TestCase):
                                     if mode == 'encrypted':
                                         send([None, None, NEW, 'event', {'kind': 'e2e_message'}])
                                     elif mode != 'reject-ack':
-                                        message('Aaron', 10)
+                                        if mode != 'fifo-history':
+                                            message('Aaron', 10)
                                         message('Aaron', 20)
                                     acknowledged = True
                                 if pending2 and (mode != 'generation' or state['ack2'].is_set()):
@@ -399,7 +402,7 @@ class DynamicAccount(unittest.TestCase):
                                     message('Peer', 35)
                                 state['joined2'].set()
                             elif topic == NEW:
-                                assert attempt == 2 and not pending
+                                assert attempt == (3 if mode == 'fifo-history' else 2) and (not pending)
                                 assert jr == ref and event == 'phx_join' and value == {}
                                 pending = [jr, ref, topic]
                                 state['joins'].append((topic, ref))
