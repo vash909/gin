@@ -714,6 +714,17 @@ class DynamicFIFO(unittest.TestCase):
                 self.assertIsNone(process.poll())
                 self.assertIn(b'Password: ', state['terminal'], msg='GIN_RESTART_PROMPT')
 
+    def test_beta_restart_echo(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+            self.assertEqual(process.returncode, 0)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                self.assertFalse(state['prompt_flags'] & termios.ECHO, msg='GIN_RESTART_ECHO')
+
 
 
 
