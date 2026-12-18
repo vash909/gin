@@ -629,6 +629,33 @@ class DynamicFIFO(unittest.TestCase):
             self.assertTrue(root_aaron.read_bytes().startswith(saved_aaron))
         self.assertEqual(len(state['operations']), 1, msg='GIN_RECONNECT_REPLAY')
 
+    def test_beta_reconnect_uncertain(self):
+        operations = [
+            {'method': 'POST', 'target': '/networks/one/channels/Aaron/messages', 'body': {'body': 'pending'}},
+        ]
+        with self.client(operations, observed=True) as (root, state, process, until, write):
+            self.admit(root, state, until)
+            root_peer = root / 'one/@peer/out'
+            root_aaron = root / 'one/@aaron/out'
+            saved_peer = root_peer.read_bytes()
+            saved_aaron = root_aaron.read_bytes()
+            write('one/@aaron/in', b'pending\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertEqual(process.wait(timeout=5), 1)
+            state['operation_cancelled'][0].set()
+            state['operation_release'][0].set()
+            self.assertEqual(len(state['operations']), 1)
+            self.assertEqual(state['records'], state['expected'])
+            self.assertTrue(root_peer.read_bytes().startswith(saved_peer))
+            self.assertTrue(root_aaron.read_bytes().startswith(saved_aaron))
+        first = next((line.split() for line in state['receipts'].splitlines() if line.startswith(b'S 1 ')))
+        self.assertEqual(first[3], b'4', msg='GIN_RECONNECT_UNCERTAIN')
+        self.assertEqual(first[5], b'1')
+
+
 
 
 if __name__ == '__main__':
