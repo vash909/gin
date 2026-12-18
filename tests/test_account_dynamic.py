@@ -130,7 +130,7 @@ class DynamicAccount(unittest.TestCase):
         test_http.HTTPTests.tearDownClass.__func__(cls)
 
     @contextlib.contextmanager
-    def fixture(self, mode='observed', operations=(), channels=(), reconnect_mode=None):
+    def fixture(self, mode='observed', operations=(), channels=(), reconnect_mode=None, bound=None):
         explicit = mode.startswith('explicit') or mode in ('heartbeat-query', 'cancel-command', 'fifo-query')
         targets = ['$server', *channels, 'Peer', 'Aaron']
         if mode in ('lifecycle', 'cold-kicked'):
@@ -155,8 +155,9 @@ class DynamicAccount(unittest.TestCase):
                          (operation['method'], operation['target'])]
         if reconnect_mode == 'real' and mode == 'fifo-replay':
             expected += EXPECTED[8:11]
-        with contextlib.closing(socket.socket()) as listener:
-            listener.bind(('127.0.0.1', 0))
+        with contextlib.closing(bound.dup() if bound is not None else socket.socket()) as listener:
+            if bound is None:
+                listener.bind(('127.0.0.1', 0))
             listener.listen(24)
             listener.settimeout(.05)
             ctx = self.tls()

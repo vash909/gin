@@ -35,9 +35,10 @@ class DynamicFIFO(unittest.TestCase):
         test_http.HTTPTests.tearDownClass.__func__(cls)
 
     @contextlib.contextmanager
-    def client(self, operations=(), channels=(), mode=None, observed=False, query_gate=False, reconnect_mode=None):
+    def client(self, operations=(), channels=(), mode=None, observed=False, query_gate=False, reconnect_mode=None, restart=None):
         with tempfile.TemporaryDirectory(prefix='gin-fifo-life-', dir=ROOT / '.build') as tmp:
-            root = Path(tmp) / 'irc'
+            root = restart[0] if restart is not None else Path(tmp) / 'irc'
+            bound = restart[1] if restart is not None else None
             master, slave = pty.openpty()
             before = termios.tcgetattr(slave)
             transcript = fifo.PTYTranscript(master)
@@ -52,7 +53,7 @@ class DynamicFIFO(unittest.TestCase):
                 fcntl.fcntl(gate_r, fcntl.F_SETFL, fcntl.fcntl(gate_r, fcntl.F_GETFL) | os.O_NONBLOCK)
                 descriptors += [gate_r, gate_w]
             try:
-                with self.fixture(mode or ('lifecycle' if channels else 'fifo'), operations, channels, reconnect_mode) as (state, origin):
+                with self.fixture(mode or ('lifecycle' if channels else 'fifo'), operations, channels, reconnect_mode, bound=bound) as (state, origin):
                     binary = ROOT / ('.build/gin_account_admission_observer' if observed or dynamic.SETUP_PROFILE else '.build/gin')
                     env = dict(os.environ, GIN_ADMISSION_STATUS_FD=str(status_w))
                     if observed: env['GIN_ADMISSION_OPERATIONS'] = '1'
@@ -75,6 +76,7 @@ class DynamicFIFO(unittest.TestCase):
                         while time.monotonic() < deadline:
                             collect()
                             if not prompted and b'Password: ' in transcript.data:
+                                state['prompt_flags'] = termios.tcgetattr(slave)[3]
                                 os.write(master, b'HiddenSentinel\n')
                                 prompted = True
                             if predicate(): return True
@@ -86,8 +88,11 @@ class DynamicFIFO(unittest.TestCase):
                         descriptors.append(descriptor)
                         self.assertEqual(os.write(descriptor, data), len(data))
                         return descriptor
-                    self.assertTrue(until(lambda: (root / 'one/@peer/out').exists() and
-                        (root / 'one/@peer/out').read_bytes() == dynamic.line(10)))
+                    if restart is None:
+                        self.assertTrue(until(lambda: (root / 'one/@peer/out').exists() and
+                            (root / 'one/@peer/out').read_bytes() == dynamic.line(10)))
+                    else:
+                        self.assertTrue(until(lambda: state['records'] == state['expected'][:-3] and (root / 'one/@peer/out').exists()))
                     yield root, state, process, until, write
                     if process.poll() is None:
                         state['shutdown_requested'].set()
@@ -697,6 +702,17 @@ class DynamicFIFO(unittest.TestCase):
             self.assertTrue(until(lambda: (root / 'one/@aaron/out').read_bytes() == dynamic.line(10) + dynamic.line(20)), msg='GIN_RECONNECT_HISTORY')
             self.assertTrue(until(lambda: dynamic.line(30) in (root / 'one/@peer/out').read_bytes()))
             self.assertEqual(state['records'], state['expected'])
+
+    def test_beta_restart_prompt(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+            self.assertEqual(process.returncode, 0)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                self.assertIn(b'Password: ', state['terminal'], msg='GIN_RESTART_PROMPT')
 
 
 
