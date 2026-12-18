@@ -568,10 +568,12 @@ class DynamicFIFO(unittest.TestCase):
             self.assertTrue(sent.wait(3))
             self.assertTrue(until(lambda: state['ws'] == 3))
             self.assertIsNone(process.poll())
-            # Simulate a conflicting reconnect attempt
-            self.assertTrue(until(lambda: state['joins'][-1][0] == dynamic.NEW))
-            # This should trigger the conflict detection before POST dispatch
-            self.assertEqual(state['joins'][-1][0], dynamic.NEW, msg='GIN_RECONNECT_CONFLICT')
+            self.assertTrue(until(lambda: sum((1 for item in state['joins'] if item[0] == dynamic.NEW)) == 2))
+            old, new = [item[1] for item in state['joins'] if item[0] == dynamic.NEW]
+            self.assertNotEqual(old, new)
+            state['events'].put_nowait([new, None, dynamic.NEW, 'event', {'kind': 'message', 'message': dynamic.row('Peer', 919)}])
+            self.assertEqual(process.wait(timeout=5), 1)
+            self.assertEqual(state['operations'], [], msg='GIN_RECONNECT_CONFLICT')
 
 
 if __name__ == '__main__':
