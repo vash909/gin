@@ -695,6 +695,7 @@ class DynamicFIFO(unittest.TestCase):
             self.assertTrue(until(state['http'].is_set))
             state['release'].set()
             self.assertTrue(until(lambda: (root / 'one/@aaron/out').read_bytes() == dynamic.line(10) + dynamic.line(20)), msg='GIN_RECONNECT_HISTORY')
+            self.assertTrue(until(lambda: dynamic.line(30) in (root / 'one/@peer/out').read_bytes()))
             self.assertEqual(state['records'], state['expected'])
 
 
