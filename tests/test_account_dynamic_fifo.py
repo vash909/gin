@@ -544,6 +544,22 @@ class DynamicFIFO(unittest.TestCase):
             self.assertNotIn(dynamic.line(813), (root / 'one/@peer/out').read_bytes())
             self.assertTrue((root / 'one/@peer/out').read_bytes().startswith(peer) and (root / 'one/@aaron/out').read_bytes().startswith(aaron), msg='GIN_RECONNECT_LOG')
 
+    def test_beta_reconnect_stale(self):
+        with self.client(reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            self.assertIsNone(process.poll())
+            self.assertTrue(until(lambda: sum((1 for item in state['joins'] if item[0] == dynamic.NEW)) == 2))
+            old, new = [item[1] for item in state['joins'] if item[0] == dynamic.NEW]
+            self.assertNotEqual(old, new)
+            state['events'].put_nowait([old, None, dynamic.NEW, 'event', {'kind': 'message', 'message': dynamic.row('Aaron', 812)}])
+            state['events'].put_nowait([new, None, dynamic.NEW, 'event', {'kind': 'message', 'message': dynamic.row('Aaron', 813)}])
+            self.assertTrue(until(lambda: dynamic.line(813) in (root / 'one/@aaron/out').read_bytes()))
+            self.assertNotIn(dynamic.line(812), (root / 'one/@aaron/out').read_bytes(), msg='GIN_RECONNECT_STALE')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
