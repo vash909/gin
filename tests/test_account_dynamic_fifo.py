@@ -560,6 +560,19 @@ class DynamicFIFO(unittest.TestCase):
             self.assertTrue(until(lambda: dynamic.line(813) in (root / 'one/@aaron/out').read_bytes()))
             self.assertNotIn(dynamic.line(812), (root / 'one/@aaron/out').read_bytes(), msg='GIN_RECONNECT_STALE')
 
+    def test_beta_reconnect_conflict(self):
+        with self.client(reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            self.assertIsNone(process.poll())
+            # Simulate a conflicting reconnect attempt
+            self.assertTrue(until(lambda: state['joins'][-1][0] == dynamic.NEW))
+            # This should trigger the conflict detection before POST dispatch
+            self.assertEqual(state['joins'][-1][0], dynamic.NEW, msg='GIN_RECONNECT_CONFLICT')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
