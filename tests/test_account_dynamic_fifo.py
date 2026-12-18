@@ -666,6 +666,16 @@ class DynamicFIFO(unittest.TestCase):
                 self.assertEqual(state['ws'], 3, msg='GIN_RECONNECT_BACKOFF')
                 self.assertEqual(state['records'], state['expected'])
 
+    def test_beta_reconnect_expiry(self):
+        with self.client(mode='fifo-expiry', reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertEqual(process.wait(timeout=8), 1)
+            self.assertEqual(state['ws'], 2)
+            self.assertEqual(state['records'], state['expected'], msg='GIN_RECONNECT_EXPIRY')
+
 
 
 

@@ -146,6 +146,8 @@ class DynamicAccount(unittest.TestCase):
             expected += [('GET', p) for p in ('/api/config', '/me', path(target))]
         if reconnect_mode == 'real' and mode != 'fifo-replay':
             expected += EXPECTED[8:11]
+            if mode == 'fifo-expiry':
+                expected.pop()
         for operation in operations:
             expected += [('GET', '/api/config'), ('GET', '/me'),
                          (operation['method'], operation['target'])]
@@ -455,7 +457,11 @@ class DynamicAccount(unittest.TestCase):
                             else:
                                 assert headers['Authorization'] == 'Bearer ' + wire.TOKEN
                                 if target == '/me':
-                                    value = wire.ME
+                                    if mode == 'fifo-expiry' and len(state['records']) == len(expected):
+                                        status = 401
+                                        value = {'error': 'expired'}
+                                    else:
+                                        value = wire.ME
                                 elif target == '/boot':
                                     value = boot
                                 else:
