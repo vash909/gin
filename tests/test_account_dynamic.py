@@ -144,11 +144,13 @@ class DynamicAccount(unittest.TestCase):
         expected = EXPECTED[:11]
         for target in targets:
             expected += [('GET', p) for p in ('/api/config', '/me', path(target))]
-        if reconnect_mode == 'real':
+        if reconnect_mode == 'real' and mode != 'fifo-replay':
             expected += EXPECTED[8:11]
         for operation in operations:
             expected += [('GET', '/api/config'), ('GET', '/me'),
                          (operation['method'], operation['target'])]
+        if reconnect_mode == 'real' and mode == 'fifo-replay':
+            expected += EXPECTED[8:11]
         with contextlib.closing(socket.socket()) as listener:
             listener.bind(('127.0.0.1', 0))
             listener.listen(24)

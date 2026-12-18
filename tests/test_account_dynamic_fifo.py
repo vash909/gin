@@ -590,6 +590,46 @@ class DynamicFIFO(unittest.TestCase):
             self.assertEqual(process.wait(timeout=5), 1)
             self.assertNotIn(b'PrivateSentinel928', b''.join((p.read_bytes() for p in root.rglob('out') if p.is_file())), msg='GIN_RECONNECT_ENCRYPTED')
 
+    def test_beta_reconnect_replay(self):
+        operations = [
+            {'method': 'POST', 'target': '/networks/one/channels/Aaron/messages', 'body': {'body': 'pending'}},
+        ]
+        with self.client(operations, mode='fifo-replay', reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            root_peer = root / 'one/@peer/out'
+            root_aaron = root / 'one/@aaron/out'
+            saved_peer = root_peer.read_bytes()
+            saved_aaron = root_aaron.read_bytes()
+            write('one/@aaron/in', b'pending\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            state['events'].put_nowait([None, None, dynamic.USER, 'event', dynamic.inventory(['Peer', 'Aaron'])])
+            # Enqueue the event list after upgrade
+            state['events'].put_nowait([None, None, dynamic.NEW, 'event', {'kind': 'message', 'message': dynamic.row('Aaron', 812)}])
+
+            # Verify the message was delivered through the revalidated route
+            self.assertTrue(until(lambda: dynamic.line(812) in (root / 'one/@aaron/out').read_bytes()))
+            self.assertNotIn(dynamic.line(812), (root / 'one/@peer/out').read_bytes())
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            self.assertIsNone(process.poll())
+
+            self.assertTrue(until(lambda: sum((1 for item in state['joins'] if item[0] == dynamic.NEW)) == 2))
+            # Enqueue the event list after upgrade
+            state['events'].put_nowait([None, None, dynamic.NEW, 'event', {'kind': 'message', 'message': dynamic.row('Aaron', 813)}])
+
+            # Verify the message was delivered through the revalidated route
+            self.assertTrue(until(lambda: dynamic.line(813) in (root / 'one/@aaron/out').read_bytes()))
+            self.assertNotIn(dynamic.line(813), (root / 'one/@peer/out').read_bytes())
+            state['operation_cancelled'][0].set()
+            state['operation_release'][0].set()
+            self.assertEqual(state['records'], state['expected'])
+            self.assertTrue(root_peer.read_bytes().startswith(saved_peer))
+            self.assertTrue(root_aaron.read_bytes().startswith(saved_aaron))
+        self.assertEqual(len(state['operations']), 1, msg='GIN_RECONNECT_REPLAY')
+
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
