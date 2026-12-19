@@ -750,6 +750,19 @@ class DynamicFIFO(unittest.TestCase):
             self.assertEqual(process.returncode, 0)
             self.assertTrue(self.lock_available(root))
 
+    def test_beta_restart_paths(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared, channels=('#old',), mode='fifo') as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                paths = (root / 'one/#old', root / 'one/@peer')
+                saved = [(p.stat().st_dev, p.stat().st_ino) for p in paths]
+            self.assertEqual(process.returncode, 0)
+            with self.client(restart=shared, channels=('#old',), mode='fifo') as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                self.assertEqual(saved, [(p.stat().st_dev, p.stat().st_ino) for p in paths], msg='GIN_RESTART_PATHS')
+
 
 
 
