@@ -779,6 +779,17 @@ class DynamicFIFO(unittest.TestCase):
                 self.assertTrue(until(lambda: output.read_bytes().endswith(dynamic.line(942))))
                 self.assertTrue(output.read_bytes().startswith(saved), msg='GIN_RESTART_PREFIX')
 
+    def test_beta_restart_anchor(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+            self.assertEqual(process.returncode, 0)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                self.assertIn(b'Password: ', state['terminal'], msg='GIN_RESTART_ANCHOR')
+
 
 
 
