@@ -76,6 +76,8 @@ claimed transactionally recovered.
 
 ## Acceptance evidence and remaining boundary
 
+ROADMAP.md section 18.4.6 records an original output fixture teardown timeout, which is the available evidence for this issue; no original trace, log output, fixture code, timing information, stack trace, or resource-specific detail was supplied, so the specific resource involved, whether any run or fix occurred, and any root cause cannot be determined from the provided information.
+
 `tests/test_account_dynamic.py` runs the actual account executable against
 synthetic verified loopback HTTPS/WSS. Its exact HTTP/join ledgers demonstrate
 focused new-scope requests without old refetch or reconnect. Cases cover cold
