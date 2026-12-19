@@ -144,6 +144,8 @@ class DynamicAccount(unittest.TestCase):
         expected = EXPECTED[:11]
         for target in targets:
             expected += [('GET', p) for p in ('/api/config', '/me', path(target))]
+        if mode == 'restart-anchor':
+            expected[-4] = ('GET', path('Peer').replace('after=0', 'after=10'))
         if mode == 'fifo-history':
             expected[-3:-3] = EXPECTED[8:11]
         elif reconnect_mode == 'real' and mode != 'fifo-replay':
@@ -270,6 +272,8 @@ class DynamicAccount(unittest.TestCase):
                             if attempt == 2 and mode == 'cold-kicked' and topic == USER:
                                 send([jr, None, USER, 'event', {'kind': 'kicked', 'network': 'one',
                                       'channel': '#old', 'state': 'kicked'}])
+                            if attempt == 2 and mode == 'restart-live' and (topic == NETWORK + '/channel:peer'):
+                                message('Peer', 942)
                             if attempt == 2 and mode == 'startup' and topic == NETWORK + '/channel:peer':
                                 message('Peer', 5)
                             if attempt == 2 and mode == 'startup-inventory' and topic == USER:
@@ -469,6 +473,8 @@ class DynamicAccount(unittest.TestCase):
                                         value = {'error': 'expired'}
                                     else:
                                         value = wire.ME
+                                elif mode == 'restart-anchor' and target == path('Peer').replace('after=0', 'after=10'):
+                                    value = [row('Peer', 11)]
                                 elif target == '/boot':
                                     value = boot
                                 else:

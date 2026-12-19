@@ -802,6 +802,73 @@ class DynamicFIFO(unittest.TestCase):
                 self.assertIn(b'Password: ', state['terminal'], msg='GIN_RESTART_PROMPT')
                 self.assertIn(b'Password: ', state['terminal'], msg='GIN_RESTART_UNKNOWN')
 
+    def test_beta_restart_anchor_request(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                peer = root / 'one/@peer'
+                output = peer / 'out'
+                checkpoint = peer / '.gin.checkpoint'
+                self.assertTrue(until(lambda: output.read_bytes() == dynamic.line(10)))
+            self.assertEqual(process.returncode, 0)
+            data = checkpoint.read_bytes()
+            self.assertEqual(data[:8], b'GINCP\x00\x00\x01')
+            self.assertEqual(int.from_bytes(data[32:40], 'big'), output.stat().st_ino)
+            self.assertEqual(int.from_bytes(data[40:48], 'big'), output.stat().st_size)
+            checkpoint.write_bytes(data[:8] + 10 .to_bytes(8, 'big') + data[16:])
+            with self.client(restart=shared, mode='restart-anchor') as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                requests = [target for method, target in state['records'] if method == 'GET' and '/channels/Peer/messages?' in target]
+                self.assertEqual(requests, [dynamic.path('Peer').replace('after=0', 'after=10')], msg='GIN_RESTART_ANCHOR')
+                self.assertTrue(until(lambda: output.read_bytes().endswith(dynamic.line(11))))
+
+    def test_beta_restart_unknown_request(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                peer = root / 'one/@peer'
+                output = peer / 'out'
+                checkpoint = peer / '.gin.checkpoint'
+                self.assertTrue(until(lambda: output.read_bytes() == dynamic.line(10)))
+            self.assertEqual(process.returncode, 0)
+            data = checkpoint.read_bytes()
+            self.assertEqual(data[:8], b'GINCP\x00\x00\x01')
+            self.assertEqual(int.from_bytes(data[32:40], 'big'), output.stat().st_ino)
+            self.assertEqual(int.from_bytes(data[40:48], 'big'), output.stat().st_size)
+            checkpoint.unlink()
+            self.assertFalse(checkpoint.exists())
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                requests = [target for method, target in state['records'] if method == 'GET' and '/channels/Peer/messages?' in target]
+                self.assertEqual(requests, [dynamic.path('Peer')], msg='GIN_RESTART_UNKNOWN')
+                self.assertTrue(until(lambda: checkpoint.is_file()))
+                self.assertEqual(int.from_bytes(checkpoint.read_bytes()[16:24], 'big'), 1)
+
+    def test_beta_restart_live_max(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared, mode='restart-live') as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                peer = root / 'one/@peer'
+                output = peer / 'out'
+                checkpoint = peer / '.gin.checkpoint'
+                self.assertTrue(until(lambda: output.read_bytes() == dynamic.line(10) + dynamic.line(942)))
+            self.assertEqual(process.returncode, 0)
+            data = checkpoint.read_bytes()
+            self.assertEqual(data[:8], b'GINCP\x00\x00\x01')
+            self.assertEqual(int.from_bytes(data[32:40], 'big'), output.stat().st_ino)
+            self.assertEqual(int.from_bytes(data[40:48], 'big'), output.stat().st_size)
+            self.assertEqual(int.from_bytes(data[8:16], 'big'), 0, msg='GIN_RESTART_LIVE_MAX')
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                requests = [target for method, target in state['records'] if method == 'GET' and '/channels/Peer/messages?' in target]
+                self.assertEqual(requests, [dynamic.path('Peer')])
+
 
 
 
