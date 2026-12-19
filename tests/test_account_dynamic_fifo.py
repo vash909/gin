@@ -890,6 +890,30 @@ class DynamicFIFO(unittest.TestCase):
                 self.assertEqual(other.read_bytes(), saved)
                 self.assertEqual(checkpoint.read_bytes(), b'broken')
 
+    def test_beta_restart_resend(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            target = '/networks/one/channels/Peer/messages'
+            operations = [{'method': 'POST', 'target': target, 'body': {'body': 'pending'}}]
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(operations, mode='lifecycle', restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                write('one/@peer/in', b'pending\n')
+                self.assertTrue(until(state['operation_entered'][0].is_set))
+                state['shutdown_requested'].set()
+                process.send_signal(signal.SIGTERM)
+                self.assertEqual(process.wait(timeout=5), 0)
+                state['operation_cancelled'][0].set()
+                state['operation_release'][0].set()
+                self.assertEqual(state['operations'], [('POST', target)])
+            self.assertEqual(process.returncode, 0)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                state['events'].put_nowait([None, None, dynamic.NETWORK + '/channel:peer', 'event', {'kind': 'message', 'message': dynamic.row('Peer', 951)}])
+                self.assertTrue(until(lambda: (root / 'one/@peer/out').read_bytes().endswith(dynamic.line(951))))
+            self.assertEqual(process.returncode, 0)
+            self.assertNotIn(('POST', target), state['records'], msg='GIN_RESTART_RESEND')
+
 
 
 
