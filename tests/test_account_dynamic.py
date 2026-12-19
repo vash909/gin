@@ -948,6 +948,38 @@ class DynamicAccount(unittest.TestCase):
                 os.close(master)
                 os.close(slave)
 
+    def test_beta_root_symlink(self):
+        """Reject symlink ancestor without touching its store per docs/RESOURCE_ADMISSION.md."""
+        with tempfile.TemporaryDirectory(prefix='gin-beta-symlink-', dir=str(ROOT / '.build')) as tmp:
+            real = Path(tmp) / 'real'
+            real.mkdir()
+            link = Path(tmp) / 'link'
+            link.symlink_to(real, target_is_directory=True)
+            root = link / 'irc'
+            master, slave = pty.openpty()
+            collector = fifo.PTYTranscript(master)
+            proc = None
+            try:
+                with self.fixture('unsafe-path') as (state, origin):
+                    binary = ROOT / '.build/gin'
+                    proc = PtyProcess(PREFIX + [str(binary), origin, 'SyntheticUser', '-d', str(root), '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp, env=dict(os.environ))
+                    deadline = time.monotonic() + (30 if PREFIX else 5)
+                    prompted = False
+                    while time.monotonic() < deadline:
+                        if not prompted and b'Password: ' in collector.data:
+                            os.write(master, b'HiddenSentinel\n')
+                            prompted = True
+                        if proc.poll() is not None:
+                            break
+                    self.assertIsNotNone(proc.poll())
+                    self.assertNotEqual(proc.poll(), 0, msg='GIN_ROOT_SYMLINK')
+                    self.assertEqual(list(real.iterdir()), [])
+            finally:
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+                os.close(master)
+                os.close(slave)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
