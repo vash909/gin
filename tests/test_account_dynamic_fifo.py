@@ -114,6 +114,7 @@ class DynamicFIFO(unittest.TestCase):
                     collect()
                     self.assertTrue(self.lock_available(root))
                     self.assertEqual(termios.tcgetattr(slave), before)
+                    state['terminal_restored'] = termios.tcgetattr(slave) == before
                     for secret in (b'HiddenSentinel', dynamic.wire.TOKEN.encode()):
                         self.assertNotIn(secret, transcript.data)
             finally:
@@ -1027,6 +1028,21 @@ class DynamicFIFO(unittest.TestCase):
             state['operation_release'][0].set()
             self.assertEqual(state['operations'], [('POST', target)])
             self.assertEqual(other.read_bytes(), saved, msg='GIN_STOP_OTHER_LOG')
+
+    def test_beta_stop_terminal(self):
+        with self.client(mode='cancel-http') as (root, state, process, until, write):
+            state['begin'].set()
+            self.assertTrue(until(state['joined'].is_set))
+            state['ack'].set()
+            self.assertTrue(until(state['http'].is_set))
+            self.assertIsNone(process.poll())
+            self.assertTrue(until(lambda: dynamic.line(30) in (root / 'one/@peer/out').read_bytes()))
+            state['shutdown_requested'].set()
+            process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.wait(timeout=5), 0)
+            state['cancelled'].set()
+            state['release'].set()
+        self.assertTrue(state['terminal_restored'], msg='GIN_STOP_TERMINAL')
 
 
 
