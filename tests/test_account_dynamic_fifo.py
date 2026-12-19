@@ -960,6 +960,20 @@ class DynamicFIFO(unittest.TestCase):
                 state['cancelled'].set()
                 state['release'].set()
 
+    def test_beta_stop_signal(self):
+        with self.client(mode='cancel-http') as (root, state, process, until, write):
+            state['begin'].set()
+            self.assertTrue(until(state['joined'].is_set))
+            state['ack'].set()
+            self.assertTrue(until(state['http'].is_set))
+            self.assertIsNone(process.poll())
+            self.assertTrue(until(lambda: dynamic.line(30) in (root / 'one/@peer/out').read_bytes()))
+            state['shutdown_requested'].set()
+            process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.wait(timeout=5), 0, msg='GIN_STOP_SIGNAL')
+            state['cancelled'].set()
+            state['release'].set()
+
 
 
 
