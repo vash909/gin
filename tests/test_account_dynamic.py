@@ -480,6 +480,8 @@ class DynamicAccount(unittest.TestCase):
                                 else:
                                     peer = next(p for p in ('$server', *channels, 'Peer', 'Aaron', 'Zulu') if path(p) == target)
                                     value = [] if peer == '$server' else [row(peer, 10)]
+                                    if mode == 'restart-encrypted' and peer == 'Peer':
+                                        value = [dict(row('Peer', 11), kind='e2e_message', body='PrivateRestartSentinel')]
                                     if peer == 'Aaron':
                                         state['focused_gets'] += 1
                                         state['http'].set()

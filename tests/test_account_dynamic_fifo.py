@@ -914,6 +914,26 @@ class DynamicFIFO(unittest.TestCase):
             self.assertEqual(process.returncode, 0)
             self.assertNotIn(('POST', target), state['records'], msg='GIN_RESTART_RESEND')
 
+    def test_beta_restart_encrypted(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                peer = root / 'one/@peer'
+                checkpoint = peer / '.gin.checkpoint'
+                output = peer / 'out'
+                self.assertTrue(until(lambda: checkpoint.is_file() and output.read_bytes() == dynamic.line(10)))
+            self.assertEqual(process.returncode, 0)
+            saved = checkpoint.read_bytes()
+            self.assertTrue(saved.startswith(b'GINCP'))
+            with self.client(restart=shared, mode='restart-encrypted') as (root, state, process, until, write):
+                self.assertIn(('GET', dynamic.path('Peer')), state['records'])
+                self.assertEqual(process.wait(timeout=5), 1, msg='GIN_RESTART_ENCRYPTED')
+            self.assertEqual(output.read_bytes(), dynamic.line(10))
+            self.assertEqual(checkpoint.read_bytes(), saved)
+            self.assertNotIn(b'PrivateRestartSentinel', state['terminal'])
+
 
 
 
