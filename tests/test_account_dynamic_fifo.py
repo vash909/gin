@@ -992,6 +992,23 @@ class DynamicFIFO(unittest.TestCase):
         self.assertEqual(receipt[5], b'1')
         self.assertEqual(receipt[3], b'4', msg='GIN_STOP_MUTATION')
 
+    def test_beta_stop_lock(self):
+        target = '/networks/one/channels/Peer/messages'
+        operations = [{'method': 'POST', 'target': target, 'body': {'body': 'pending'}}]
+        with self.client(operations) as (root, state, process, until, write):
+            self.assertIsNone(process.poll())
+            self.admit(root, state, until)
+            write('one/@peer/in', b'pending\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            state['shutdown_requested'].set()
+            self.assertFalse(self.lock_available(root))
+            process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.wait(timeout=5), 0)
+            state['operation_cancelled'][0].set()
+            state['operation_release'][0].set()
+            self.assertEqual(state['operations'], [('POST', target)])
+            self.assertTrue(self.lock_available(root), msg='GIN_STOP_LOCK')
+
 
 
 
