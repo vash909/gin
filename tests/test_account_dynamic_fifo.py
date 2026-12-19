@@ -974,6 +974,24 @@ class DynamicFIFO(unittest.TestCase):
             state['cancelled'].set()
             state['release'].set()
 
+    def test_beta_stop_mutation(self):
+        target = '/networks/one/channels/Peer/messages'
+        operations = [{'method': 'POST', 'target': target, 'body': {'body': 'pending'}}]
+        with self.client(operations, observed=True) as (root, state, process, until, write):
+            self.assertIsNone(process.poll())
+            self.admit(root, state, until)
+            write('one/@peer/in', b'pending\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            state['shutdown_requested'].set()
+            process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.wait(timeout=5), 0)
+            state['operation_cancelled'][0].set()
+            state['operation_release'][0].set()
+            self.assertEqual(state['operations'], [('POST', target)])
+        receipt = next((line.split() for line in state['receipts'].splitlines() if line.startswith(b'S 1 ')))
+        self.assertEqual(receipt[5], b'1')
+        self.assertEqual(receipt[3], b'4', msg='GIN_STOP_MUTATION')
+
 
 
 
