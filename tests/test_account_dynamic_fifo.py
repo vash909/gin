@@ -737,6 +737,19 @@ class DynamicFIFO(unittest.TestCase):
                 data = b''.join((p.read_bytes() for p in root.rglob('*') if p.is_file() and (not p.is_symlink())))
                 self.assertFalse(b'HiddenSentinel' in data or dynamic.wire.TOKEN.encode() in data, msg='GIN_RESTART_TOKEN')
 
+    def test_beta_restart_lock(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+            self.assertEqual(process.returncode, 0)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                self.assertFalse(self.lock_available(root), msg='GIN_RESTART_LOCK')
+            self.assertEqual(process.returncode, 0)
+            self.assertTrue(self.lock_available(root))
+
 
 
 
