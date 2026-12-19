@@ -917,6 +917,37 @@ class DynamicAccount(unittest.TestCase):
                 os.close(status_r)
                 os.close(status_w)
 
+    def test_beta_root_foreign(self):
+        """Reject unauthorized root ownership or mode without repair, see docs/RESOURCE_ADMISSION.md."""
+        with tempfile.TemporaryDirectory(prefix='gin-dynamic-fault-', dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            root.mkdir()
+            os.chmod(root, 511)
+            master, slave = pty.openpty()
+            proc = None
+            try:
+                collector = fifo.PTYTranscript(master)
+                with self.fixture() as (state, origin):
+                    binary = ROOT / ('.build/gin_account_admission_observer' if SETUP_PROFILE else '.build/gin')
+                    env = dict(os.environ)
+                    proc = PtyProcess(PREFIX + [str(binary), origin, 'SyntheticUser', '-d', str(root), '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp, env=env)
+                    prompted = False
+                    deadline = time.monotonic() + (30 if PREFIX else 5)
+                    while time.monotonic() < deadline:
+                        if not prompted and b'Password: ' in collector.data:
+                            os.write(master, b'HiddenSentinel\n')
+                            prompted = True
+                        if proc.poll() is not None:
+                            break
+                    self.assertNotEqual(proc.poll(), 0, msg='GIN_ROOT_FOREIGN')
+                    self.assertEqual(os.stat(root).st_mode & 511, 511)
+                    self.assertTrue(root.is_dir())
+            finally:
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+                os.close(master)
+                os.close(slave)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
