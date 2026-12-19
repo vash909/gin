@@ -501,7 +501,7 @@ class DynamicAccount(unittest.TestCase):
                                                 return
                                             state['http_second'].set()
                                         assert state['release'].wait(8), 'focused HTTP release'
-                                        if mode == 'cancel-http':
+                                        if mode in ('cancel-http', 'stop-eof'):
                                             assert state['cancelled'].is_set(), 'client cancellation not observed'
                                             try:
                                                 closed = stream.recv(1)

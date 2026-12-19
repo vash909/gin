@@ -35,7 +35,7 @@ class DynamicFIFO(unittest.TestCase):
         test_http.HTTPTests.tearDownClass.__func__(cls)
 
     @contextlib.contextmanager
-    def client(self, operations=(), channels=(), mode=None, observed=False, query_gate=False, reconnect_mode=None, restart=None):
+    def client(self, operations=(), channels=(), mode=None, observed=False, query_gate=False, reconnect_mode=None, restart=None, stdin_fd=None):
         with tempfile.TemporaryDirectory(prefix='gin-fifo-life-', dir=ROOT / '.build') as tmp:
             root = restart[0] if restart is not None else Path(tmp) / 'irc'
             bound = restart[1] if restart is not None else None
@@ -61,8 +61,14 @@ class DynamicFIFO(unittest.TestCase):
                     if query_gate:
                         env['GIN_ADMISSION_QUERY_GATE_FD'] = str(gate_r)
                         passed += (gate_r,)
-                    process = PtyProcess(dynamic.PREFIX + [str(binary), origin, 'SyntheticUser',
-                        '-d', str(root), '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp,
+                    launcher = []
+                    options = []
+                    if stdin_fd is not None:
+                        passed += (stdin_fd,)
+                        options = ['-E']
+                        launcher = [os.sys.executable, '-c', 'import os,sys; fd=int(sys.argv[1]); os.dup2(fd,0); os.close(fd); os.execv(sys.argv[2],sys.argv[2:])', str(stdin_fd)]
+                    process = PtyProcess(launcher + dynamic.PREFIX + [str(binary), origin, 'SyntheticUser',
+                        '-d', str(root), '-a', str(self.certdir / 'ca.pem')] + options, slave, cwd=tmp,
                         env=env, pass_fds=passed)
                     state['receipts'] = bytearray()
                     state['terminal'] = transcript.data
@@ -88,7 +94,9 @@ class DynamicFIFO(unittest.TestCase):
                         descriptors.append(descriptor)
                         self.assertEqual(os.write(descriptor, data), len(data))
                         return descriptor
-                    if restart is None:
+                    if stdin_fd is not None:
+                        self.assertEqual(mode, 'stop-eof')
+                    elif restart is None:
                         self.assertTrue(until(lambda: (root / 'one/@peer/out').exists() and
                             (root / 'one/@peer/out').read_bytes() == dynamic.line(10)))
                     elif mode == 'restart-corrupt':
@@ -933,6 +941,24 @@ class DynamicFIFO(unittest.TestCase):
             self.assertEqual(output.read_bytes(), dynamic.line(10))
             self.assertEqual(checkpoint.read_bytes(), saved)
             self.assertNotIn(b'PrivateRestartSentinel', state['terminal'])
+
+    def test_beta_stop_eof(self):
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, 'rb') as reader, os.fdopen(write_fd, 'wb') as writer:
+            os.set_blocking(reader.fileno(), False)
+            with self.client(mode='stop-eof', stdin_fd=reader.fileno()) as (root, state, process, until, write):
+                started = until(lambda: (root / 'one/@peer/out').exists() and (root / 'one/@peer/out').read_bytes() == dynamic.line(10))
+                self.assertTrue(started, msg='GIN_STOP_EOF')
+                state['begin'].set()
+                self.assertTrue(until(state['joined'].is_set))
+                state['ack'].set()
+                self.assertTrue(until(state['http'].is_set))
+                self.assertIsNone(process.poll())
+                state['shutdown_requested'].set()
+                writer.close()
+                self.assertEqual(process.wait(timeout=5), 0)
+                state['cancelled'].set()
+                state['release'].set()
 
 
 

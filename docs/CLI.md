@@ -12,13 +12,15 @@ history catch-up and automatic private checkpoints. Qualification remains
 pending; outgoing commands are never automatically replayed. Local `run`
 remains offline.
 
-The separate account invocation `gin SERVER USER [-d ROOT] [-a CA_FILE]` uses
+The separate account invocation `gin SERVER USER [-d ROOT] [-a CA_FILE] [-E]` uses
 a hidden controlling-terminal password prompt, an in-memory bearer and
 [dynamic FIFO routing/lifecycle](DYNAMIC_FIFO.md). Network FIFOs accept closed
 controls; admitted window FIFOs additionally accept plaintext messages and
 literal slash escaping. A malformed/unsupported account FIFO record exits 1
 with a fixed payload-free error after root release. History, input authority
 and actual operation receipts remain distinct; no outgoing mutation is retried.
+
+The optional trailing `-E` requires a nonblocking stdin pipe read end. EOF requests a cooperative stop. Data on this pipe is an error. Without this option the account owner ignores stdin.
 
 The remainder of this document describes the legacy local commands.
 

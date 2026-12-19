@@ -3,6 +3,10 @@
 #include "account_owner.h"
 #include "interactive_login.h"
 #include "gin_session.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -11,7 +15,16 @@ static volatile sig_atomic_t account_stop;
 static void account_signal(int number) { (void)number; account_stop = 1; }
 static int account_tick(void *context, unsigned *wait_ms)
 {
-    (void)context;
+    int *eof_mode = context;
+    if (*eof_mode > 0 && !account_stop) {
+        unsigned char byte;
+        ssize_t n = read(STDIN_FILENO, &byte, 1);
+        if (n == 0) account_stop = 1;
+        else if (n > 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+            *eof_mode = -1;
+            account_stop = 1;
+        }
+    }
     if (*wait_ms > 50u) *wait_ms = 50u;
     return account_stop != 0;
 }
@@ -31,12 +44,21 @@ int gin_account_cli(int argc, char **argv)
     struct gin_topology *topology = NULL;
     struct gin_account_plan *plan = NULL;
     struct gin_root root = GIN_ROOT_INITIALIZER;
-    struct gin_http_control stop = {account_tick, &result, 0};
+    int eof_mode = 0;
+    struct gin_http_control stop = {account_tick, &eof_mode, 0};
     struct gin_interactive_result login;
     struct gin_account_discovery_result discovery;
     struct gin_account_owner_input input = {0};
     struct gin_account_owner_result owner;
     if (argc < 3) goto invalid;
+    if (argc >= 4 && argc % 2 == 0 && !strcmp(argv[argc - 1], "-E")) {
+        struct stat st;
+        int flags = fcntl(STDIN_FILENO, F_GETFL);
+        if (flags < 0 || !(flags & O_NONBLOCK) || (flags & O_ACCMODE) != O_RDONLY ||
+            fstat(STDIN_FILENO, &st) != 0 || !S_ISFIFO(st.st_mode)) goto invalid;
+        eof_mode = 1;
+        argc--;
+    }
     length = strlen(argv[1]);
     if (!length || argv[1][0] == '-' || length > GIN_SESSION_ORIGIN_MAX) goto invalid;
     if (strncmp(argv[1], "https://", 8) == 0) memcpy(origin, argv[1], length + 1);
@@ -116,6 +138,7 @@ int gin_account_cli(int argc, char **argv)
     input_failed = owner.code == GIN_ACCOUNT_OWNER_INPUT;
     result = owner.code == GIN_ACCOUNT_OWNER_OK ? 0 : 1;
 cleanup:
+    if (eof_mode < 0) result = 1;
     if (root.rootfd >= 0 && gin_root_release(&root) != 0) result = 1;
     gin_account_plan_free(plan); gin_topology_free(topology);
     gin_credential_clear(&credential);
