@@ -763,6 +763,22 @@ class DynamicFIFO(unittest.TestCase):
                 self.assertIsNone(process.poll())
                 self.assertEqual(saved, [(p.stat().st_dev, p.stat().st_ino) for p in paths], msg='GIN_RESTART_PATHS')
 
+    def test_beta_restart_prefix(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                output = root / 'one/@peer/out'
+                saved = output.read_bytes()
+                self.assertTrue(saved)
+            self.assertEqual(process.returncode, 0)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                state['events'].put_nowait([None, None, dynamic.NETWORK + '/channel:peer', 'event', {'kind': 'message', 'message': dynamic.row('Peer', 942)}])
+                self.assertTrue(until(lambda: output.read_bytes().endswith(dynamic.line(942))))
+                self.assertTrue(output.read_bytes().startswith(saved), msg='GIN_RESTART_PREFIX')
+
 
 
 
