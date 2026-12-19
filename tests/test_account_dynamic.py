@@ -264,6 +264,11 @@ class DynamicAccount(unittest.TestCase):
                             jr, ref, got, event, value = json.loads(frame[2])
                             assert jr == ref and got == topic and event == 'phx_join' and value == {}
                             state['joins'].append((topic, ref))
+                            if attempt == 3 and mode == 'stop-rejoin' and (topic == USER):
+                                state['startup'].set()
+                                assert state['startup_release'].wait(8)
+                                assert state['shutdown_requested'].is_set()
+                                return
                             if attempt == 2 and mode == 'startup' and topic == TOPICS[-1]:
                                 state['startup'].set()
                                 assert state['startup_release'].wait(8), 'startup ACK release'

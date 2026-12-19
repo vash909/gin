@@ -1044,6 +1044,21 @@ class DynamicFIFO(unittest.TestCase):
             state['release'].set()
         self.assertTrue(state['terminal_restored'], msg='GIN_STOP_TERMINAL')
 
+    def test_beta_stop_waiters(self):
+        with self.client(mode='stop-rejoin', reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(state['startup'].is_set))
+            self.assertIsNone(process.poll())
+            state['shutdown_requested'].set()
+            process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.wait(timeout=5), 0)
+            state['startup_release'].set()
+        self.assertEqual(state['ws'], 3)
+        self.assertTrue(all((not worker.is_alive() for worker in state['workers'])), msg='GIN_STOP_WAITERS')
+
 
 
 
