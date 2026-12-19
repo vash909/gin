@@ -91,6 +91,8 @@ class DynamicFIFO(unittest.TestCase):
                     if restart is None:
                         self.assertTrue(until(lambda: (root / 'one/@peer/out').exists() and
                             (root / 'one/@peer/out').read_bytes() == dynamic.line(10)))
+                    elif mode == 'restart-corrupt':
+                        self.assertTrue(until(lambda: process.poll() is not None))
                     else:
                         self.assertTrue(until(lambda: state['records'] == state['expected'][:-3] and (root / 'one/@peer/out').exists()))
                     yield root, state, process, until, write
@@ -868,6 +870,25 @@ class DynamicFIFO(unittest.TestCase):
                 self.assertIsNone(process.poll())
                 requests = [target for method, target in state['records'] if method == 'GET' and '/channels/Peer/messages?' in target]
                 self.assertEqual(requests, [dynamic.path('Peer')])
+
+    def test_beta_restart_corrupt(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared, channels=('#old',), mode='fifo') as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                other = root / 'one/#old/out'
+                checkpoint = root / 'one/@peer/.gin.checkpoint'
+                self.assertTrue(until(lambda: checkpoint.is_file() and other.read_bytes() == dynamic.line(10)))
+                saved = other.read_bytes()
+            self.assertEqual(process.returncode, 0)
+            self.assertTrue(checkpoint.read_bytes().startswith(b'GINCP'))
+            checkpoint.write_bytes(b'broken')
+            with self.client(restart=shared, channels=('#old',), mode='restart-corrupt') as (root, state, process, until, write):
+                self.assertEqual(state['ws'], 2)
+                self.assertEqual(process.returncode, 1, msg='GIN_RESTART_CORRUPT')
+                self.assertEqual(other.read_bytes(), saved)
+                self.assertEqual(checkpoint.read_bytes(), b'broken')
 
 
 
