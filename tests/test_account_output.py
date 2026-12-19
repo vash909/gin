@@ -25,8 +25,8 @@ class Output(wire.Replan):
     if fault: env["GIN_OUTPUT_CASE"]=fault
     p=subprocess.Popen([os.environ["GIN_ACCOUNT_OUTPUT_DRIVER"],origin,str(self.certdir/"ca.pem"),str(root)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True,env=env)
     try: out,err=p.communicate(timeout=18)
-    except BaseException:
-     os.killpg(p.pid,signal.SIGKILL);p.communicate();raise
+    except BaseException as e:
+     (e.add_note("GIN_ACCOUNT_OUTPUT_DRIVER fixture teardown wait") if isinstance(e,subprocess.TimeoutExpired) else None);os.killpg(p.pid,signal.SIGKILL);p.communicate();raise
     self.assertEqual(p.returncode,0,err);self.assertEqual(err,b"")
     self.assertEqual(out,b"PASS exact6 destinations bytes IDs local-drain\n"+(b"PASS storage boundary sticky unchanged-checkpoint ambiguous-reopen\n" if fault else b""))
     self.assertNotIn(wire.TOKEN.encode(),out+err);self.assertNotIn(b"hello",out+err)
