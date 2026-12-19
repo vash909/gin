@@ -1059,6 +1059,25 @@ class DynamicFIFO(unittest.TestCase):
         self.assertEqual(state['ws'], 3)
         self.assertTrue(all((not worker.is_alive() for worker in state['workers'])), msg='GIN_STOP_WAITERS')
 
+    def test_beta_stop_pending_input(self):
+        target = '/networks/one/channels/Peer/messages'
+        operations = [{'method': 'POST', 'target': target, 'body': {'body': 'pending'}}]
+        with self.client(operations) as (root, state, process, until, write):
+            self.assertIsNone(process.poll())
+            self.admit(root, state, until)
+            write('one/@peer/in', b'pending\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            queued = write('one/@peer/in', b'queued-next\n')
+            state['shutdown_requested'].set()
+            process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.wait(timeout=5), 0)
+            state['operation_cancelled'][0].set()
+            state['operation_release'][0].set()
+            self.assertEqual(state['operations'], [('POST', target)])
+            remaining = array.array('i', [0])
+            fcntl.ioctl(queued, termios.FIONREAD, remaining, True)
+            self.assertEqual(remaining[0], len(b'queued-next\n'), msg='GIN_STOP_PENDING_INPUT')
+
 
 
 
