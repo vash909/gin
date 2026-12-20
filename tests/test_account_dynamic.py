@@ -1272,6 +1272,34 @@ class DynamicAccount(unittest.TestCase):
                 self.assertEqual(retry.wait(timeout=5), 0)
             self.assertTrue(self.lock_available(root))
 
+    def test_beta_fd_cancel(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            with self.fixture('fifo', [{'method':'POST','target':'/networks/one/channels/Peer/messages','body':{'body':'pending'}}]) as (state, origin), contextlib.ExitStack() as cleanup:
+                def start(endpoint=origin, limit=None):
+                    return self.start_beta_cli(cleanup, tmp, root, endpoint, limit)
+                proc, until = start()
+                self.assertTrue(until(lambda: old.exists() and old.read_bytes() == line(10)))
+                state['begin'].set()
+                self.assertTrue(until(state['joined'].is_set))
+                state['ack'].set()
+                self.assertTrue(until(state['http'].is_set))
+                state['release'].set()
+                self.assertTrue(until(lambda: (root / 'one/@aaron/out').read_bytes() == line(10) + line(20)))
+                fd = os.open(root / 'one/@peer/in', os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                cleanup.callback(os.close, fd)
+                self.assertEqual(os.write(fd, b'pending\n'), 8)
+                self.assertTrue(until(state['operation_entered'][0].is_set))
+                state['shutdown_requested'].set()
+                proc.send_signal(signal.SIGTERM)
+                self.assertEqual(proc.wait(timeout=5), 0)
+                state['operation_cancelled'][0].set()
+                state['operation_release'][0].set()
+                self.assertEqual(state['operations'], [('POST', '/networks/one/channels/Peer/messages')], msg='GIN_FD_CANCEL')
+                self.assertTrue(self.lock_available(root))
+
+
 
 
 
