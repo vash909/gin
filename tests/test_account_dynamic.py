@@ -1251,6 +1251,27 @@ class DynamicAccount(unittest.TestCase):
                 self.assertTrue(self.lock_available(root), msg='GIN_FD_SETUP')
                 self.assertFalse(old.exists() and old.read_bytes())
 
+    def test_beta_fd_recovery(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp, contextlib.closing(socket.socket()) as bound:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            bound.bind(('127.0.0.1', 0))
+            with self.fixture('unsafe-path', bound=bound) as (state, origin), contextlib.ExitStack() as cleanup:
+                proc, until = self.start_beta_cli(cleanup, tmp, root, origin, 16)
+                self.assertTrue(until(lambda: proc.poll() is not None))
+                self.assertEqual(proc.returncode, 1)
+                self.assertTrue(self.lock_available(root))
+            with self.fixture('unsafe-path', bound=bound) as (fresh, endpoint), contextlib.ExitStack() as cleanup:
+                self.assertEqual(endpoint, origin)
+                retry, ready = self.start_beta_cli(cleanup, tmp, root, endpoint)
+                self.assertTrue(ready(lambda: old.exists() and old.read_bytes() == line(10)), msg='GIN_FD_RECOVERY')
+                self.assertIsNone(retry.poll())
+                self.assertFalse(self.lock_available(root))
+                fresh['shutdown_requested'].set()
+                retry.send_signal(signal.SIGTERM)
+                self.assertEqual(retry.wait(timeout=5), 0)
+            self.assertTrue(self.lock_available(root))
+
 
 
 
