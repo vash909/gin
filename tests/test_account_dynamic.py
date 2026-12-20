@@ -1218,6 +1218,26 @@ class DynamicAccount(unittest.TestCase):
                 self.assertTrue((root / '.gin.lock').is_file())
                 self.assertTrue(self.lock_available(root), msg='GIN_LEASE_PRE_PUBLISH')
 
+    def test_beta_lease_post_publish(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            with self.fixture('unsafe-path') as (state, origin), contextlib.ExitStack() as cleanup:
+                def start(endpoint=origin, limit=None):
+                    return self.start_beta_cli(cleanup, tmp, root, endpoint, limit)
+                proc, until = start()
+                self.assertTrue(until(lambda: old.exists() and old.read_bytes() == line(10)))
+                self.assertFalse(self.lock_available(root))
+                new = root / 'one/@aaron/out'
+                new.parent.symlink_to(old.parent, target_is_directory=True)
+                state['begin'].set()
+                self.assertEqual(proc.wait(timeout=5), 1)
+                self.assertFalse(state['joined'].is_set())
+                self.assertEqual(old.read_bytes(), line(10))
+                self.assertTrue(new.parent.is_symlink())
+                self.assertTrue(self.lock_available(root), msg='GIN_LEASE_POST_PUBLISH')
+
+
 
 
 
