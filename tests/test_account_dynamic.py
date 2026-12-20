@@ -1299,6 +1299,32 @@ class DynamicAccount(unittest.TestCase):
                 self.assertEqual(state['operations'], [('POST', '/networks/one/channels/Peer/messages')], msg='GIN_FD_CANCEL')
                 self.assertTrue(self.lock_available(root))
 
+    def test_beta_fault_prefix(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            with self.fixture('unsafe-output') as (state, origin), contextlib.ExitStack() as cleanup:
+                def start(endpoint=origin, limit=None):
+                    return self.start_beta_cli(cleanup, tmp, root, endpoint, limit)
+                proc, until = start()
+                self.assertTrue(until(lambda: old.exists() and old.read_bytes() == line(10)))
+                identity = old.stat()
+                state['begin'].set()
+                self.assertTrue(until(state['joined'].is_set))
+                self.assertTrue(until(lambda: old.read_bytes() == line(10) + line(20)))
+                prefix = old.read_bytes()
+                new = root / 'one/@aaron/out'
+                new.chmod(0o644)
+                state['ack'].set()
+                self.assertTrue(until(state['http'].is_set))
+                self.assertTrue(until(lambda: old.read_bytes() == prefix + line(30)))
+                state['release'].set()
+                self.assertEqual(proc.wait(timeout=5), 1)
+                self.assertTrue(os.path.samestat(identity, old.stat()))
+                self.assertEqual(old.read_bytes(), prefix + line(30), msg='GIN_FAULT_PREFIX')
+                self.assertEqual(new.read_bytes(), b'')
+
+
 
 
 
