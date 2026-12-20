@@ -1237,6 +1237,21 @@ class DynamicAccount(unittest.TestCase):
                 self.assertTrue(new.parent.is_symlink())
                 self.assertTrue(self.lock_available(root), msg='GIN_LEASE_POST_PUBLISH')
 
+    def test_beta_fd_setup(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            with self.fixture('unsafe-path') as (state, origin), contextlib.ExitStack() as cleanup:
+                def start(endpoint=origin, limit=None):
+                    return self.start_beta_cli(cleanup, tmp, root, endpoint, limit)
+                proc, until = start(limit=16)
+                self.assertTrue(until(lambda: proc.poll() is not None))
+                self.assertEqual(proc.returncode, 1)
+                self.assertTrue((root / '.gin.lock').is_file())
+                self.assertTrue(self.lock_available(root), msg='GIN_FD_SETUP')
+                self.assertFalse(old.exists() and old.read_bytes())
+
+
 
 
 
