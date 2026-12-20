@@ -1141,6 +1141,66 @@ class DynamicAccount(unittest.TestCase):
                 os.close(master)
                 os.close(slave)
 
+    def start_beta_cli(self, cleanup, tmp, root, endpoint, limit=None):
+        master, slave = pty.openpty()
+        cleanup.callback(os.close, master)
+        cleanup.callback(os.close, slave)
+        transcript = fifo.PTYTranscript(master)
+        cleanup.callback(transcript.finish)
+        args = PREFIX + [str(ROOT / '.build/gin'), endpoint, 'SyntheticUser',
+                         '-d', str(root), '-a', str(self.certdir / 'ca.pem')]
+        if limit is not None:
+            args = [os.sys.executable, '-c', 'import os,resource,sys; n=int(sys.argv[1]); resource.setrlimit(resource.RLIMIT_NOFILE,(n,n)); os.execvp(sys.argv[2],sys.argv[2:])', str(limit)] + args
+        child = PtyProcess(args, slave, cwd=tmp)
+        cleanup.callback(child.close)
+        def reap():
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=3)
+        cleanup.callback(reap)
+        sent = threading.Event()
+        def until(predicate):
+            deadline = time.monotonic() + (30 if PREFIX else 5)
+            while time.monotonic() < deadline:
+                if predicate():
+                    return True
+                if child.poll() is not None:
+                    return predicate()
+                if not sent.is_set() and b'Password: ' in transcript.data:
+                    self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+                    os.write(master, b'HiddenSentinel\n')
+                    sent.set()
+                transcript.stop.wait(.01)
+            return predicate()
+        return child, until
+
+    def test_beta_lease_reentry(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            with self.fixture('unsafe-path') as (state, origin), contextlib.ExitStack() as cleanup:
+                def start(endpoint=origin, limit=None):
+                    return self.start_beta_cli(cleanup, tmp, root, endpoint, limit)
+                owner, until = start()
+                self.assertTrue(until(lambda: old.exists() and old.read_bytes() == line(10)))
+                self.assertFalse(self.lock_available(root))
+                identity = (root / '.gin.lock').stat()
+                with self.fixture('unsafe-path') as (second, other_origin):
+                    other, wait_other = start(other_origin)
+                    self.assertTrue(wait_other(lambda: other.poll() is not None))
+                    self.assertEqual(other.returncode, 1)
+                    self.assertEqual(second['records'], EXPECTED[:8])
+                self.assertIsNone(owner.poll())
+                self.assertTrue(os.path.samestat(identity, (root / '.gin.lock').stat()))
+                self.assertFalse(self.lock_available(root), msg='GIN_LEASE_REENTRY')
+                self.assertEqual(old.read_bytes(), line(10))
+                state['shutdown_requested'].set()
+                owner.send_signal(signal.SIGTERM)
+                self.assertEqual(owner.wait(timeout=5), 0)
+                self.assertTrue(self.lock_available(root))
+
+
+
 
 
 
