@@ -1199,6 +1199,26 @@ class DynamicAccount(unittest.TestCase):
                 self.assertEqual(owner.wait(timeout=5), 0)
                 self.assertTrue(self.lock_available(root))
 
+    def test_beta_lease_pre_publish(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            with self.fixture('unsafe-path') as (state, origin), contextlib.ExitStack() as cleanup:
+                def start(endpoint=origin, limit=None):
+                    return self.start_beta_cli(cleanup, tmp, root, endpoint, limit)
+                old.parent.mkdir(parents=True, mode=0o700)
+                root.chmod(0o700)
+                (root / 'one').chmod(0o700)
+                old.mkdir(mode=0o700)
+                proc, until = start()
+                self.assertTrue(until(lambda: proc.poll() is not None))
+                self.assertEqual(proc.returncode, 1)
+                self.assertTrue(old.is_dir())
+                self.assertFalse((root / '.gin.checkpoint').exists())
+                self.assertTrue((root / '.gin.lock').is_file())
+                self.assertTrue(self.lock_available(root), msg='GIN_LEASE_PRE_PUBLISH')
+
+
 
 
 
