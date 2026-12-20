@@ -980,6 +980,66 @@ class DynamicAccount(unittest.TestCase):
                 os.close(master)
                 os.close(slave)
 
+    def test_beta_root_hardlink(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            target = root / 'one/@aaron/out'
+            master, slave = pty.openpty()
+            collector = fifo.PTYTranscript(master)
+            proc = None
+            try:
+                with self.fixture('unsafe-path') as (state, origin):
+                    proc = PtyProcess(PREFIX + [str(ROOT / '.build/gin'), origin, 'SyntheticUser',
+                                      '-d', str(root), '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp)
+                    try:
+                        def until(predicate):
+                            deadline = time.monotonic() + (30 if PREFIX else 5)
+                            prompted = False
+                            while time.monotonic() < deadline:
+                                if predicate():
+                                    return True
+                                if proc.poll() is not None:
+                                    return predicate()
+                                if not prompted and b'Password: ' in collector.data:
+                                    self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+                                    os.write(master, b'HiddenSentinel\n')
+                                    prompted = True
+                                collector.stop.wait(.01)
+                            return predicate()
+                        self.assertTrue(until(lambda: old.exists() and old.read_bytes() == line(10)))
+                        self.assertFalse(self.lock_available(root))
+                        target.parent.mkdir(mode=0o700)
+                        target.write_bytes(b'preserve-me')
+                        target.chmod(0o600)
+                        alias = root / 'alias'
+                        os.link(target, alias)
+                        identity = target.stat()
+                        state['begin'].set()
+                        self.assertEqual(proc.wait(timeout=10 if PREFIX else 5), 1, msg='GIN_ROOT_HARDLINK')
+                        self.assertEqual(old.read_bytes(), line(10))
+                        self.assertTrue(self.lock_available(root))
+                        self.assertEqual(state['ws'], 2)
+                        self.assertFalse(state['joined'].is_set())
+                        for entry in (target, alias):
+                            self.assertFalse(entry.is_symlink())
+                            self.assertTrue(entry.is_file())
+                            self.assertTrue(os.path.samestat(entry.stat(), identity))
+                            self.assertEqual(entry.stat().st_nlink, identity.st_nlink)
+                            self.assertEqual(entry.read_bytes(), b'preserve-me')
+                    finally:
+                        state['release'].set()
+                        if proc.poll() is None:
+                            proc.kill()
+                            proc.wait(timeout=3)
+            finally:
+                if proc is not None:
+                    proc.close()
+                collector.finish()
+                os.close(master)
+                os.close(slave)
+
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
