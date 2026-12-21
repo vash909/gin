@@ -1324,6 +1324,53 @@ class DynamicAccount(unittest.TestCase):
                 self.assertEqual(old.read_bytes(), prefix + line(30), msg='GIN_FAULT_PREFIX')
                 self.assertEqual(new.read_bytes(), b'')
 
+    def test_beta_fault_append(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            target = root / 'one/@aaron/out'
+            master, slave = pty.openpty()
+            collector = fifo.PTYTranscript(master)
+            proc = None
+            try:
+                with self.fixture('unsafe-path') as (state, origin):
+                    proc = PtyProcess(PREFIX + [str(ROOT / '.build/gin'), origin, 'SyntheticUser', '-d', str(root), '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp)
+                    try:
+
+                        def until(predicate):
+                            deadline = time.monotonic() + (30 if PREFIX else 5)
+                            prompted = False
+                            while time.monotonic() < deadline:
+                                if predicate():
+                                    return True
+                                if proc.poll() is not None:
+                                    return predicate()
+                                if not prompted and b'Password: ' in collector.data:
+                                    self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+                                    os.write(master, b'HiddenSentinel\n')
+                                    prompted = True
+                                collector.stop.wait(0.01)
+                            return predicate()
+                        self.assertTrue(until(lambda: old.exists() and old.read_bytes() == line(10)))
+                        self.assertFalse(self.lock_available(root))
+                        target.parent.mkdir(mode=448)
+                        target.mkdir(mode=448)
+                        state['begin'].set()
+                        self.assertEqual(proc.wait(timeout=10 if PREFIX else 5), 1, msg='GIN_FAULT_APPEND')
+                        self.assertEqual(old.read_bytes(), line(10))
+                        self.assertEqual(state['ws'], 2)
+                        self.assertFalse(state['joined'].is_set())
+                    finally:
+                        state['release'].set()
+                        if proc.poll() is None:
+                            proc.kill()
+                            proc.wait(timeout=3)
+            finally:
+                if proc is not None:
+                    proc.close()
+                    os.close(master)
+                    os.close(slave)
+
 
 
 
