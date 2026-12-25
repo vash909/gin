@@ -944,10 +944,15 @@ class DynamicFIFO(unittest.TestCase):
             self.assertNotIn(b'PrivateRestartSentinel', state['terminal'])
 
     def test_beta_stop_eof(self):
-        read_fd, write_fd = os.pipe()
-        with os.fdopen(read_fd, 'rb') as reader, os.fdopen(write_fd, 'wb') as writer:
-            os.set_blocking(reader.fileno(), False)
-            with self.client(mode='stop-eof', stdin_fd=reader.fileno()) as (root, state, process, until, write):
+        # Anonymous pipes can be bidirectional on BSD. The -E contract
+        # requires a nonblocking, read-only FIFO descriptor.
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, contextlib.ExitStack() as stack:
+            path = Path(tmp) / 'stdin'
+            os.mkfifo(path, 0o600)
+            read_fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            stack.callback(os.close, read_fd)
+            writer = stack.enter_context(path.open('wb', buffering=0))
+            with self.client(mode='stop-eof', stdin_fd=read_fd) as (root, state, process, until, write):
                 started = until(lambda: (root / 'one/@peer/out').exists() and (root / 'one/@peer/out').read_bytes() == dynamic.line(10))
                 self.assertTrue(started, msg='GIN_STOP_EOF')
                 state['begin'].set()

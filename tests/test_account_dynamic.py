@@ -922,31 +922,14 @@ class DynamicAccount(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='gin-dynamic-fault-', dir=str(ROOT / '.build')) as tmp:
             root = Path(tmp) / 'irc'
             root.mkdir()
-            os.chmod(root, 511)
-            master, slave = pty.openpty()
-            proc = None
-            try:
-                collector = fifo.PTYTranscript(master)
-                with self.fixture() as (state, origin):
-                    binary = ROOT / ('.build/gin_account_admission_observer' if SETUP_PROFILE else '.build/gin')
-                    env = dict(os.environ)
-                    proc = PtyProcess(PREFIX + [str(binary), origin, 'SyntheticUser', '-d', str(root), '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp, env=env)
-                    prompted = False
-                    deadline = time.monotonic() + (30 if PREFIX else 5)
-                    while time.monotonic() < deadline:
-                        if not prompted and b'Password: ' in collector.data:
-                            os.write(master, b'HiddenSentinel\n')
-                            prompted = True
-                        if proc.poll() is not None:
-                            break
-                    self.assertNotEqual(proc.poll(), 0, msg='GIN_ROOT_FOREIGN')
-                    self.assertEqual(os.stat(root).st_mode & 511, 511)
-                    self.assertTrue(root.is_dir())
-            finally:
-                if proc is not None and proc.poll() is None:
-                    proc.terminate()
-                os.close(master)
-                os.close(slave)
+            root.chmod(0o777)
+            with self.fixture() as (state, origin), contextlib.ExitStack() as cleanup:
+                binary = ROOT / ('.build/gin_account_admission_observer' if SETUP_PROFILE else '.build/gin')
+                proc, until = self.start_beta_cli(cleanup, tmp, root, origin, binary=binary)
+                self.assertTrue(until(lambda: proc.poll() is not None))
+                self.assertEqual(proc.returncode, 1, msg='GIN_ROOT_FOREIGN')
+                self.assertEqual(root.stat().st_mode & 0o777, 0o777)
+                self.assertTrue(root.is_dir())
 
     def test_beta_root_symlink(self):
         """Reject symlink ancestor without touching its store per docs/RESOURCE_ADMISSION.md."""
@@ -956,29 +939,11 @@ class DynamicAccount(unittest.TestCase):
             link = Path(tmp) / 'link'
             link.symlink_to(real, target_is_directory=True)
             root = link / 'irc'
-            master, slave = pty.openpty()
-            collector = fifo.PTYTranscript(master)
-            proc = None
-            try:
-                with self.fixture('unsafe-path') as (state, origin):
-                    binary = ROOT / '.build/gin'
-                    proc = PtyProcess(PREFIX + [str(binary), origin, 'SyntheticUser', '-d', str(root), '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp, env=dict(os.environ))
-                    deadline = time.monotonic() + (30 if PREFIX else 5)
-                    prompted = False
-                    while time.monotonic() < deadline:
-                        if not prompted and b'Password: ' in collector.data:
-                            os.write(master, b'HiddenSentinel\n')
-                            prompted = True
-                        if proc.poll() is not None:
-                            break
-                    self.assertIsNotNone(proc.poll())
-                    self.assertNotEqual(proc.poll(), 0, msg='GIN_ROOT_SYMLINK')
-                    self.assertEqual(list(real.iterdir()), [])
-            finally:
-                if proc is not None and proc.poll() is None:
-                    proc.terminate()
-                os.close(master)
-                os.close(slave)
+            with self.fixture('unsafe-path') as (state, origin), contextlib.ExitStack() as cleanup:
+                proc, until = self.start_beta_cli(cleanup, tmp, root, origin)
+                self.assertTrue(until(lambda: proc.poll() is not None))
+                self.assertEqual(proc.returncode, 1, msg='GIN_ROOT_SYMLINK')
+                self.assertEqual(list(real.iterdir()), [])
 
     def test_beta_root_hardlink(self):
         with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
@@ -1141,13 +1106,13 @@ class DynamicAccount(unittest.TestCase):
                 os.close(master)
                 os.close(slave)
 
-    def start_beta_cli(self, cleanup, tmp, root, endpoint, limit=None):
+    def start_beta_cli(self, cleanup, tmp, root, endpoint, limit=None, binary=ROOT / '.build/gin'):
         master, slave = pty.openpty()
         cleanup.callback(os.close, master)
         cleanup.callback(os.close, slave)
         transcript = fifo.PTYTranscript(master)
         cleanup.callback(transcript.finish)
-        args = PREFIX + [str(ROOT / '.build/gin'), endpoint, 'SyntheticUser',
+        args = PREFIX + [str(binary), endpoint, 'SyntheticUser',
                          '-d', str(root), '-a', str(self.certdir / 'ca.pem')]
         if limit is not None:
             args = [os.sys.executable, '-c', 'import os,resource,sys; n=int(sys.argv[1]); resource.setrlimit(resource.RLIMIT_NOFILE,(n,n)); os.execvp(sys.argv[2],sys.argv[2:])', str(limit)] + args
