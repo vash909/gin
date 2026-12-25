@@ -432,3 +432,27 @@ enum gin_session_code gin_account_dispatch_next_inventory_lifecycle(struct gin_a
     if(!d || !d->registry || !fresh_out || *fresh_out || !change) return GIN_SESSION_INVALID;
     return dispatch_next(d,destination,record,history,fresh_out,3,change);
 }
+
+int gin_account_dispatch_rebind(struct gin_account_dispatch *d) {
+    if (d == NULL || d->registry == NULL || d->failure != 0 || d->pending != NULL) return 0;
+    if (gin_account_registry_generation(d->registry) != d->generation) return 0;
+    if (gin_account_receive_state(d->receiver) != GIN_CONNECT_READY) return 0;
+
+    const struct gin_account_identity *id = gin_account_receive_identity(d->receiver);
+    const struct gin_account_registry_scope *s = gin_account_registry_scope(d->registry);
+    uint64_t next = gin_account_receive_epoch(d->receiver);
+
+    if (!id || !s) return 0;
+    if (strcmp(s->origin, id->origin)) return 0;
+    if (strcmp(s->subject_uuid, id->subject_id)) return 0;
+    if (strcmp(s->topic_subject, id->subject_name)) return 0;
+    if (strcmp(s->chantypes, d->chantypes)) return 0;
+
+    for (size_t i = 0; i < gin_account_registry_source_count(d->registry); i++) {
+        if (!joined_source(d, i)) return 0;
+    }
+
+    if (!gin_account_registry_rebind(d->registry, d->epoch, next)) return 0;
+    d->epoch = next;
+    return 1;
+}

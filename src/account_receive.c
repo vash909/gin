@@ -227,7 +227,7 @@ enum gin_connect_code gin_account_receive_start(struct gin_account_receive *a)
         if (refreshed) a->failure=refreshed;
         if (!code) code=refreshed;
     }
-    a->startup_open=!code && a->hot && a->topics==a->initial_topics;
+    a->startup_open = !code && a->hot;
     return code;
 }
 static enum gin_connect_code receive_service(struct gin_account_receive *a,unsigned wait,int64_t receive_ms,int starting)
@@ -249,8 +249,7 @@ enum gin_connect_code gin_account_receive_startup_service(struct gin_account_rec
  unsigned wait,int64_t receive_ms,uint64_t epoch)
 {
  enum gin_connect_state state=a?gin_connect_get_state(a->native):GIN_CONNECT_STOPPED;
- if(!a || !a->hot || !a->startup_open || a->topics!=a->initial_topics || !epoch ||
-    epoch!=gin_account_receive_epoch(a) || (state!=GIN_CONNECT_JOINING && state!=GIN_CONNECT_READY)) return GIN_CONNECT_INVALID;
+ if(!a || !a->hot || !a->startup_open || !epoch || epoch!=gin_account_receive_epoch(a) || (state!=GIN_CONNECT_JOINING && state!=GIN_CONNECT_READY)) return GIN_CONNECT_INVALID;
  return receive_service(a,wait,receive_ms,1);
 }
 enum gin_connect_code gin_account_receive_set_liveness(struct gin_account_receive *a,

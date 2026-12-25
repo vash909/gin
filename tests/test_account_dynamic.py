@@ -130,7 +130,7 @@ class DynamicAccount(unittest.TestCase):
         test_http.HTTPTests.tearDownClass.__func__(cls)
 
     @contextlib.contextmanager
-    def fixture(self, mode='observed', operations=(), channels=()):
+    def fixture(self, mode='observed', operations=(), channels=(), reconnect_mode=None, bound=None):
         explicit = mode.startswith('explicit') or mode in ('heartbeat-query', 'cancel-command', 'fifo-query')
         targets = ['$server', *channels, 'Peer', 'Aaron']
         if mode in ('lifecycle', 'cold-kicked'):
@@ -144,11 +144,22 @@ class DynamicAccount(unittest.TestCase):
         expected = EXPECTED[:11]
         for target in targets:
             expected += [('GET', p) for p in ('/api/config', '/me', path(target))]
+        if mode == 'restart-anchor':
+            expected[-4] = ('GET', path('Peer').replace('after=0', 'after=10'))
+        if mode == 'fifo-history':
+            expected[-3:-3] = EXPECTED[8:11]
+        elif reconnect_mode == 'real' and mode != 'fifo-replay':
+            expected += EXPECTED[8:11]
+            if mode == 'fifo-expiry':
+                expected.pop()
         for operation in operations:
             expected += [('GET', '/api/config'), ('GET', '/me'),
                          (operation['method'], operation['target'])]
-        with contextlib.closing(socket.socket()) as listener:
-            listener.bind(('127.0.0.1', 0))
+        if reconnect_mode == 'real' and mode == 'fifo-replay':
+            expected += EXPECTED[8:11]
+        with contextlib.closing(bound.dup() if bound is not None else socket.socket()) as listener:
+            if bound is None:
+                listener.bind(('127.0.0.1', 0))
             listener.listen(24)
             listener.settimeout(.05)
             ctx = self.tls()
@@ -205,9 +216,17 @@ class DynamicAccount(unittest.TestCase):
                         assert headers['Sec-WebSocket-Protocol'] == 'phoenix,base64url.bearer.phx.' + token
                         state['ws'] += 1
                         attempt = state['ws']
-                        assert attempt <= 2
+                        if reconnect_mode == 'real':
+                            assert attempt <= 3
+                        else:
+                            assert attempt <= 2
                         if attempt == 2:
                             assert state['eof'] == [1]
+                        if attempt == 3:
+                            assert state['eof'] == [1, 2]
+                        if attempt == 3 and mode == 'fifo-backoff':
+                            stream.sendall(b'HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+                            return
                         accept = base64.b64encode(hashlib.sha1((headers['Sec-WebSocket-Key'] +
                             '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest())
                         stream.sendall(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n'
@@ -222,7 +241,12 @@ class DynamicAccount(unittest.TestCase):
                             send([None, None, NETWORK + '/channel:' + peer.lower(),
                                   'event', {'kind': 'message', 'message': row(peer, ident)}])
 
-                        topics = [USER] if attempt == 1 else runtime_topics
+                        if attempt == 1:
+                            topics = [USER]
+                        elif attempt == 3 and reconnect_mode == 'real':
+                            topics = runtime_topics if mode == 'fifo-history' else runtime_topics + [NEW]
+                        else:
+                            topics = runtime_topics
                         for topic in topics:
                             frame = None
                             while frame is None:
@@ -230,12 +254,21 @@ class DynamicAccount(unittest.TestCase):
                                 if frame is not None:
                                     break
                                 block = stream.recv(16384)
+                                if not block and not buffered and attempt == 3 and reconnect_mode == 'real' and state['shutdown_requested'].is_set():
+                                    state['eof'].append(attempt)
+                                    state['wss_closed'].set()
+                                    return
                                 assert block, 'join EOF'
                                 buffered.extend(block)
                             assert frame[0] == 1 and frame[1]
                             jr, ref, got, event, value = json.loads(frame[2])
                             assert jr == ref and got == topic and event == 'phx_join' and value == {}
                             state['joins'].append((topic, ref))
+                            if attempt == 3 and mode == 'stop-rejoin' and (topic == USER):
+                                state['startup'].set()
+                                assert state['startup_release'].wait(8)
+                                assert state['shutdown_requested'].is_set()
+                                return
                             if attempt == 2 and mode == 'startup' and topic == TOPICS[-1]:
                                 state['startup'].set()
                                 assert state['startup_release'].wait(8), 'startup ACK release'
@@ -244,6 +277,8 @@ class DynamicAccount(unittest.TestCase):
                             if attempt == 2 and mode == 'cold-kicked' and topic == USER:
                                 send([jr, None, USER, 'event', {'kind': 'kicked', 'network': 'one',
                                       'channel': '#old', 'state': 'kicked'}])
+                            if attempt == 2 and mode == 'restart-live' and (topic == NETWORK + '/channel:peer'):
+                                message('Peer', 942)
                             if attempt == 2 and mode == 'startup' and topic == NETWORK + '/channel:peer':
                                 message('Peer', 5)
                             if attempt == 2 and mode == 'startup-inventory' and topic == USER:
@@ -254,6 +289,8 @@ class DynamicAccount(unittest.TestCase):
                                 send([None, None, topic, 'event', {'kind': 'message', 'message': value}])
                             if attempt == 1:
                                 send([jr, None, USER, 'event', inventory(['Peer'])])
+                            elif (attempt == 3 and reconnect_mode == 'real' and topic == USER):
+                                send([jr, None, USER, 'event', inventory(['Peer', 'Aaron'])])
                         stream.settimeout(.02)
                         begun = mode == 'startup-inventory'
                         acknowledged = held = late = extended = held2 = metadata = False
@@ -261,7 +298,7 @@ class DynamicAccount(unittest.TestCase):
                         pending2 = None
                         query_pending = None
                         while not stop.is_set():
-                            if attempt == 2:
+                            if (attempt == 2 or (attempt == 3 and reconnect_mode == 'real')):
                                 for _ in range(16):
                                     try:
                                         event = state['events'].get_nowait()
@@ -273,6 +310,7 @@ class DynamicAccount(unittest.TestCase):
                                         sent.set()
                                     else:
                                         send(event)
+                            if attempt == 2 or (attempt == 3 and mode == 'fifo-history'):
                                 if state['begin'].is_set() and not begun and (not explicit or mode == 'fifo-query'):
                                     peers = (['Peer', 'Aaron', 'Zulu'] if mode == 'batch' else
                                              ['Aaron'] if mode == 'removal' else ['Peer', 'Aaron'])
@@ -293,7 +331,8 @@ class DynamicAccount(unittest.TestCase):
                                     if mode == 'encrypted':
                                         send([None, None, NEW, 'event', {'kind': 'e2e_message'}])
                                     elif mode != 'reject-ack':
-                                        message('Aaron', 10)
+                                        if mode != 'fifo-history':
+                                            message('Aaron', 10)
                                         message('Aaron', 20)
                                     acknowledged = True
                                 if pending2 and (mode != 'generation' or state['ack2'].is_set()):
@@ -373,7 +412,7 @@ class DynamicAccount(unittest.TestCase):
                                     message('Peer', 35)
                                 state['joined2'].set()
                             elif topic == NEW:
-                                assert attempt == 2 and not pending
+                                assert attempt == (3 if mode == 'fifo-history' else 2) and (not pending)
                                 assert jr == ref and event == 'phx_join' and value == {}
                                 pending = [jr, ref, topic]
                                 state['joins'].append((topic, ref))
@@ -389,6 +428,9 @@ class DynamicAccount(unittest.TestCase):
                                 state['joined'].set()
                             else:
                                 assert topic == 'phoenix' and event == 'heartbeat' and value == {}
+                                if mode == 'fifo-heartbeat' and attempt == 2:
+                                    state['heartbeat_ack'].set()
+                                    continue
                                 send([None, ref, topic, 'phx_reply', {'status': 'ok', 'response': {}}])
                                 if query_pending:
                                     state['heartbeat_query'].set()
@@ -431,12 +473,20 @@ class DynamicAccount(unittest.TestCase):
                             else:
                                 assert headers['Authorization'] == 'Bearer ' + wire.TOKEN
                                 if target == '/me':
-                                    value = wire.ME
+                                    if mode == 'fifo-expiry' and len(state['records']) == len(expected):
+                                        status = 401
+                                        value = {'error': 'expired'}
+                                    else:
+                                        value = wire.ME
+                                elif mode == 'restart-anchor' and target == path('Peer').replace('after=0', 'after=10'):
+                                    value = [row('Peer', 11)]
                                 elif target == '/boot':
                                     value = boot
                                 else:
                                     peer = next(p for p in ('$server', *channels, 'Peer', 'Aaron', 'Zulu') if path(p) == target)
                                     value = [] if peer == '$server' else [row(peer, 10)]
+                                    if mode == 'restart-encrypted' and peer == 'Peer':
+                                        value = [dict(row('Peer', 11), kind='e2e_message', body='PrivateRestartSentinel')]
                                     if peer == 'Aaron':
                                         state['focused_gets'] += 1
                                         state['http'].set()
@@ -456,7 +506,7 @@ class DynamicAccount(unittest.TestCase):
                                                 return
                                             state['http_second'].set()
                                         assert state['release'].wait(8), 'focused HTTP release'
-                                        if mode == 'cancel-http':
+                                        if mode in ('cancel-http', 'stop-eof'):
                                             assert state['cancelled'].is_set(), 'client cancellation not observed'
                                             try:
                                                 closed = stream.recv(1)
@@ -866,6 +916,435 @@ class DynamicAccount(unittest.TestCase):
                 os.close(slave)
                 os.close(status_r)
                 os.close(status_w)
+
+    def test_beta_root_foreign(self):
+        """Reject unauthorized root ownership or mode without repair, see docs/RESOURCE_ADMISSION.md."""
+        with tempfile.TemporaryDirectory(prefix='gin-dynamic-fault-', dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            root.mkdir()
+            root.chmod(0o777)
+            with self.fixture() as (state, origin), contextlib.ExitStack() as cleanup:
+                binary = ROOT / ('.build/gin_account_admission_observer' if SETUP_PROFILE else '.build/gin')
+                proc, until = self.start_beta_cli(cleanup, tmp, root, origin, binary=binary)
+                self.assertTrue(until(lambda: proc.poll() is not None))
+                self.assertEqual(proc.returncode, 1, msg='GIN_ROOT_FOREIGN')
+                self.assertEqual(root.stat().st_mode & 0o777, 0o777)
+                self.assertTrue(root.is_dir())
+
+    def test_beta_root_symlink(self):
+        """Reject symlink ancestor without touching its store per docs/RESOURCE_ADMISSION.md."""
+        with tempfile.TemporaryDirectory(prefix='gin-beta-symlink-', dir=str(ROOT / '.build')) as tmp:
+            real = Path(tmp) / 'real'
+            real.mkdir()
+            link = Path(tmp) / 'link'
+            link.symlink_to(real, target_is_directory=True)
+            root = link / 'irc'
+            with self.fixture('unsafe-path') as (state, origin), contextlib.ExitStack() as cleanup:
+                proc, until = self.start_beta_cli(cleanup, tmp, root, origin)
+                self.assertTrue(until(lambda: proc.poll() is not None))
+                self.assertEqual(proc.returncode, 1, msg='GIN_ROOT_SYMLINK')
+                self.assertEqual(list(real.iterdir()), [])
+
+    def test_beta_root_hardlink(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            target = root / 'one/@aaron/out'
+            master, slave = pty.openpty()
+            collector = fifo.PTYTranscript(master)
+            proc = None
+            try:
+                with self.fixture('unsafe-path') as (state, origin):
+                    proc = PtyProcess(PREFIX + [str(ROOT / '.build/gin'), origin, 'SyntheticUser',
+                                      '-d', str(root), '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp)
+                    try:
+                        def until(predicate):
+                            deadline = time.monotonic() + (30 if PREFIX else 5)
+                            prompted = False
+                            while time.monotonic() < deadline:
+                                if predicate():
+                                    return True
+                                if proc.poll() is not None:
+                                    return predicate()
+                                if not prompted and b'Password: ' in collector.data:
+                                    self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+                                    os.write(master, b'HiddenSentinel\n')
+                                    prompted = True
+                                collector.stop.wait(.01)
+                            return predicate()
+                        self.assertTrue(until(lambda: old.exists() and old.read_bytes() == line(10)))
+                        self.assertFalse(self.lock_available(root))
+                        target.parent.mkdir(mode=0o700)
+                        target.write_bytes(b'preserve-me')
+                        target.chmod(0o600)
+                        alias = root / 'alias'
+                        os.link(target, alias)
+                        identity = target.stat()
+                        state['begin'].set()
+                        self.assertEqual(proc.wait(timeout=10 if PREFIX else 5), 1, msg='GIN_ROOT_HARDLINK')
+                        self.assertEqual(old.read_bytes(), line(10))
+                        self.assertTrue(self.lock_available(root))
+                        self.assertEqual(state['ws'], 2)
+                        self.assertFalse(state['joined'].is_set())
+                        for entry in (target, alias):
+                            self.assertFalse(entry.is_symlink())
+                            self.assertTrue(entry.is_file())
+                            self.assertTrue(os.path.samestat(entry.stat(), identity))
+                            self.assertEqual(entry.stat().st_nlink, identity.st_nlink)
+                            self.assertEqual(entry.read_bytes(), b'preserve-me')
+                    finally:
+                        state['release'].set()
+                        if proc.poll() is None:
+                            proc.kill()
+                            proc.wait(timeout=3)
+            finally:
+                if proc is not None:
+                    proc.close()
+                collector.finish()
+                os.close(master)
+                os.close(slave)
+
+    def test_beta_root_fifo(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            target = root / 'one/@aaron/in'
+            master, slave = pty.openpty()
+            collector = fifo.PTYTranscript(master)
+            proc = None
+            try:
+                with self.fixture('unsafe-path') as (state, origin):
+                    proc = PtyProcess(PREFIX + [str(ROOT / '.build/gin'), origin, 'SyntheticUser',
+                                      '-d', str(root), '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp)
+                    try:
+                        def until(predicate):
+                            deadline = time.monotonic() + (30 if PREFIX else 5)
+                            prompted = False
+                            while time.monotonic() < deadline:
+                                if predicate():
+                                    return True
+                                if proc.poll() is not None:
+                                    return predicate()
+                                if not prompted and b'Password: ' in collector.data:
+                                    self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+                                    os.write(master, b'HiddenSentinel\n')
+                                    prompted = True
+                                collector.stop.wait(.01)
+                            return predicate()
+                        self.assertTrue(until(lambda: old.exists() and old.read_bytes() == line(10)))
+                        self.assertFalse(self.lock_available(root))
+                        target.parent.mkdir(mode=0o700)
+                        target.write_bytes(b'preserve-me')
+                        target.chmod(0o600)
+                        identity = target.stat()
+                        state['begin'].set()
+                        self.assertEqual(proc.wait(timeout=10 if PREFIX else 5), 1, msg='GIN_ROOT_FIFO')
+                        self.assertEqual(old.read_bytes(), line(10))
+                        self.assertTrue(self.lock_available(root))
+                        self.assertEqual(state['ws'], 2)
+                        self.assertFalse(state['joined'].is_set())
+                        for entry in (target,):
+                            self.assertFalse(entry.is_symlink())
+                            self.assertTrue(entry.is_file())
+                            self.assertTrue(os.path.samestat(entry.stat(), identity))
+                            self.assertEqual(entry.stat().st_nlink, identity.st_nlink)
+                            self.assertEqual(entry.read_bytes(), b'preserve-me')
+                    finally:
+                        state['release'].set()
+                        if proc.poll() is None:
+                            proc.kill()
+                            proc.wait(timeout=3)
+            finally:
+                if proc is not None:
+                    proc.close()
+                collector.finish()
+                os.close(master)
+                os.close(slave)
+
+    def test_beta_root_permissions(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            root.mkdir()
+            root.chmod(0o755)
+            identity = root.stat()
+            master, slave = pty.openpty()
+            collector = fifo.PTYTranscript(master)
+            proc = None
+            try:
+                with self.fixture('unsafe-path') as (state, origin):
+                    proc = PtyProcess(PREFIX + [str(ROOT / '.build/gin'), origin, 'SyntheticUser',
+                                      '-d', str(root), '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp)
+                    try:
+                        def until(predicate):
+                            deadline = time.monotonic() + (30 if PREFIX else 5)
+                            prompted = False
+                            while time.monotonic() < deadline:
+                                if predicate():
+                                    return True
+                                if proc.poll() is not None:
+                                    return predicate()
+                                if not prompted and b'Password: ' in collector.data:
+                                    self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+                                    os.write(master, b'HiddenSentinel\n')
+                                    prompted = True
+                                collector.stop.wait(.01)
+                            return predicate()
+                        self.assertTrue(until(lambda: proc.poll() is not None))
+                        self.assertEqual(proc.wait(timeout=10 if PREFIX else 5), 1, msg='GIN_ROOT_PERMISSIONS')
+                        self.assertEqual(root.stat().st_mode & 0o777, 0o755)
+                        self.assertTrue(os.path.samestat(root.stat(), identity))
+                    finally:
+                        state['release'].set()
+                        if proc.poll() is None:
+                            proc.kill()
+                            proc.wait(timeout=3)
+            finally:
+                if proc is not None:
+                    proc.close()
+                collector.finish()
+                os.close(master)
+                os.close(slave)
+
+    def start_beta_cli(self, cleanup, tmp, root, endpoint, limit=None, binary=ROOT / '.build/gin'):
+        master, slave = pty.openpty()
+        cleanup.callback(os.close, master)
+        cleanup.callback(os.close, slave)
+        transcript = fifo.PTYTranscript(master)
+        cleanup.callback(transcript.finish)
+        args = PREFIX + [str(binary), endpoint, 'SyntheticUser',
+                         '-d', str(root), '-a', str(self.certdir / 'ca.pem')]
+        if limit is not None:
+            args = [os.sys.executable, '-c', 'import os,resource,sys; n=int(sys.argv[1]); resource.setrlimit(resource.RLIMIT_NOFILE,(n,n)); os.execvp(sys.argv[2],sys.argv[2:])', str(limit)] + args
+        child = PtyProcess(args, slave, cwd=tmp)
+        cleanup.callback(child.close)
+        def reap():
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=3)
+        cleanup.callback(reap)
+        sent = threading.Event()
+        def until(predicate):
+            deadline = time.monotonic() + (30 if PREFIX else 5)
+            while time.monotonic() < deadline:
+                if predicate():
+                    return True
+                if child.poll() is not None:
+                    return predicate()
+                if not sent.is_set() and b'Password: ' in transcript.data:
+                    self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+                    os.write(master, b'HiddenSentinel\n')
+                    sent.set()
+                transcript.stop.wait(.01)
+            return predicate()
+        return child, until
+
+    def test_beta_lease_reentry(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            with self.fixture('unsafe-path') as (state, origin), contextlib.ExitStack() as cleanup:
+                def start(endpoint=origin, limit=None):
+                    return self.start_beta_cli(cleanup, tmp, root, endpoint, limit)
+                owner, until = start()
+                self.assertTrue(until(lambda: old.exists() and old.read_bytes() == line(10)))
+                self.assertFalse(self.lock_available(root))
+                identity = (root / '.gin.lock').stat()
+                with self.fixture('unsafe-path') as (second, other_origin):
+                    other, wait_other = start(other_origin)
+                    self.assertTrue(wait_other(lambda: other.poll() is not None))
+                    self.assertEqual(other.returncode, 1)
+                    self.assertEqual(second['records'], EXPECTED[:8])
+                self.assertIsNone(owner.poll())
+                self.assertTrue(os.path.samestat(identity, (root / '.gin.lock').stat()))
+                self.assertFalse(self.lock_available(root), msg='GIN_LEASE_REENTRY')
+                self.assertEqual(old.read_bytes(), line(10))
+                state['shutdown_requested'].set()
+                owner.send_signal(signal.SIGTERM)
+                self.assertEqual(owner.wait(timeout=5), 0)
+                self.assertTrue(self.lock_available(root))
+
+    def test_beta_lease_pre_publish(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            with self.fixture('unsafe-path') as (state, origin), contextlib.ExitStack() as cleanup:
+                def start(endpoint=origin, limit=None):
+                    return self.start_beta_cli(cleanup, tmp, root, endpoint, limit)
+                old.parent.mkdir(parents=True, mode=0o700)
+                root.chmod(0o700)
+                (root / 'one').chmod(0o700)
+                old.mkdir(mode=0o700)
+                proc, until = start()
+                self.assertTrue(until(lambda: proc.poll() is not None))
+                self.assertEqual(proc.returncode, 1)
+                self.assertTrue(old.is_dir())
+                self.assertFalse((root / '.gin.checkpoint').exists())
+                self.assertTrue((root / '.gin.lock').is_file())
+                self.assertTrue(self.lock_available(root), msg='GIN_LEASE_PRE_PUBLISH')
+
+    def test_beta_lease_post_publish(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            with self.fixture('unsafe-path') as (state, origin), contextlib.ExitStack() as cleanup:
+                def start(endpoint=origin, limit=None):
+                    return self.start_beta_cli(cleanup, tmp, root, endpoint, limit)
+                proc, until = start()
+                self.assertTrue(until(lambda: old.exists() and old.read_bytes() == line(10)))
+                self.assertFalse(self.lock_available(root))
+                new = root / 'one/@aaron/out'
+                new.parent.symlink_to(old.parent, target_is_directory=True)
+                state['begin'].set()
+                self.assertEqual(proc.wait(timeout=5), 1)
+                self.assertFalse(state['joined'].is_set())
+                self.assertEqual(old.read_bytes(), line(10))
+                self.assertTrue(new.parent.is_symlink())
+                self.assertTrue(self.lock_available(root), msg='GIN_LEASE_POST_PUBLISH')
+
+    def test_beta_fd_setup(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            with self.fixture('unsafe-path') as (state, origin), contextlib.ExitStack() as cleanup:
+                def start(endpoint=origin, limit=None):
+                    return self.start_beta_cli(cleanup, tmp, root, endpoint, limit)
+                proc, until = start(limit=16)
+                self.assertTrue(until(lambda: proc.poll() is not None))
+                self.assertEqual(proc.returncode, 1)
+                self.assertTrue((root / '.gin.lock').is_file())
+                self.assertTrue(self.lock_available(root), msg='GIN_FD_SETUP')
+                self.assertFalse(old.exists() and old.read_bytes())
+
+    def test_beta_fd_recovery(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp, contextlib.closing(socket.socket()) as bound:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            bound.bind(('127.0.0.1', 0))
+            with self.fixture('unsafe-path', bound=bound) as (state, origin), contextlib.ExitStack() as cleanup:
+                proc, until = self.start_beta_cli(cleanup, tmp, root, origin, 16)
+                self.assertTrue(until(lambda: proc.poll() is not None))
+                self.assertEqual(proc.returncode, 1)
+                self.assertTrue(self.lock_available(root))
+            with self.fixture('unsafe-path', bound=bound) as (fresh, endpoint), contextlib.ExitStack() as cleanup:
+                self.assertEqual(endpoint, origin)
+                retry, ready = self.start_beta_cli(cleanup, tmp, root, endpoint)
+                self.assertTrue(ready(lambda: old.exists() and old.read_bytes() == line(10)), msg='GIN_FD_RECOVERY')
+                self.assertIsNone(retry.poll())
+                self.assertFalse(self.lock_available(root))
+                fresh['shutdown_requested'].set()
+                retry.send_signal(signal.SIGTERM)
+                self.assertEqual(retry.wait(timeout=5), 0)
+            self.assertTrue(self.lock_available(root))
+
+    def test_beta_fd_cancel(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            with self.fixture('fifo', [{'method':'POST','target':'/networks/one/channels/Peer/messages','body':{'body':'pending'}}]) as (state, origin), contextlib.ExitStack() as cleanup:
+                def start(endpoint=origin, limit=None):
+                    return self.start_beta_cli(cleanup, tmp, root, endpoint, limit)
+                proc, until = start()
+                self.assertTrue(until(lambda: old.exists() and old.read_bytes() == line(10)))
+                state['begin'].set()
+                self.assertTrue(until(state['joined'].is_set))
+                state['ack'].set()
+                self.assertTrue(until(state['http'].is_set))
+                state['release'].set()
+                self.assertTrue(until(lambda: (root / 'one/@aaron/out').read_bytes() == line(10) + line(20)))
+                fd = os.open(root / 'one/@peer/in', os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                cleanup.callback(os.close, fd)
+                self.assertEqual(os.write(fd, b'pending\n'), 8)
+                self.assertTrue(until(state['operation_entered'][0].is_set))
+                state['shutdown_requested'].set()
+                proc.send_signal(signal.SIGTERM)
+                self.assertEqual(proc.wait(timeout=5), 0)
+                state['operation_cancelled'][0].set()
+                state['operation_release'][0].set()
+                self.assertEqual(state['operations'], [('POST', '/networks/one/channels/Peer/messages')], msg='GIN_FD_CANCEL')
+                self.assertTrue(self.lock_available(root))
+
+    def test_beta_fault_prefix(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            with self.fixture('unsafe-output') as (state, origin), contextlib.ExitStack() as cleanup:
+                def start(endpoint=origin, limit=None):
+                    return self.start_beta_cli(cleanup, tmp, root, endpoint, limit)
+                proc, until = start()
+                self.assertTrue(until(lambda: old.exists() and old.read_bytes() == line(10)))
+                identity = old.stat()
+                state['begin'].set()
+                self.assertTrue(until(state['joined'].is_set))
+                self.assertTrue(until(lambda: old.read_bytes() == line(10) + line(20)))
+                prefix = old.read_bytes()
+                new = root / 'one/@aaron/out'
+                new.chmod(0o644)
+                state['ack'].set()
+                self.assertTrue(until(state['http'].is_set))
+                self.assertTrue(until(lambda: old.read_bytes() == prefix + line(30)))
+                state['release'].set()
+                self.assertEqual(proc.wait(timeout=5), 1)
+                self.assertTrue(os.path.samestat(identity, old.stat()))
+                self.assertEqual(old.read_bytes(), prefix + line(30), msg='GIN_FAULT_PREFIX')
+                self.assertEqual(new.read_bytes(), b'')
+
+    def test_beta_fault_append(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
+            root = Path(tmp) / 'irc'
+            old = root / 'one/@peer/out'
+            target = root / 'one/@aaron/out'
+            master, slave = pty.openpty()
+            collector = fifo.PTYTranscript(master)
+            proc = None
+            try:
+                with self.fixture('unsafe-path') as (state, origin):
+                    proc = PtyProcess(PREFIX + [str(ROOT / '.build/gin'), origin, 'SyntheticUser', '-d', str(root), '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp)
+                    try:
+
+                        def until(predicate):
+                            deadline = time.monotonic() + (30 if PREFIX else 5)
+                            prompted = False
+                            while time.monotonic() < deadline:
+                                if predicate():
+                                    return True
+                                if proc.poll() is not None:
+                                    return predicate()
+                                if not prompted and b'Password: ' in collector.data:
+                                    self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+                                    os.write(master, b'HiddenSentinel\n')
+                                    prompted = True
+                                collector.stop.wait(0.01)
+                            return predicate()
+                        self.assertTrue(until(lambda: old.exists() and old.read_bytes() == line(10)))
+                        self.assertFalse(self.lock_available(root))
+                        target.parent.mkdir(mode=448)
+                        target.mkdir(mode=448)
+                        state['begin'].set()
+                        self.assertEqual(proc.wait(timeout=10 if PREFIX else 5), 1, msg='GIN_FAULT_APPEND')
+                        self.assertEqual(old.read_bytes(), line(10))
+                        self.assertEqual(state['ws'], 2)
+                        self.assertFalse(state['joined'].is_set())
+                    finally:
+                        state['release'].set()
+                        if proc.poll() is None:
+                            proc.kill()
+                            proc.wait(timeout=3)
+            finally:
+                if proc is not None:
+                    proc.close()
+                    os.close(master)
+                    os.close(slave)
+
+
+
+
+
+
+
+
+
+
 
 
 if __name__ == '__main__':

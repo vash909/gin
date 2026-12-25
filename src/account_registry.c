@@ -166,3 +166,11 @@ enum gin_account_registry_code gin_account_registry_apply(struct gin_account_reg
 done:
     gin_account_registry_free(stage); return code;
 }
+
+int gin_account_registry_rebind(struct gin_account_registry *r, uint64_t previous, uint64_t next)
+{
+    if (!r || !previous || r->scope.epoch != previous || next <= previous)
+        return 0;
+    r->scope.epoch = next;
+    return 1;
+}

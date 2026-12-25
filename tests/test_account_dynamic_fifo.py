@@ -35,9 +35,10 @@ class DynamicFIFO(unittest.TestCase):
         test_http.HTTPTests.tearDownClass.__func__(cls)
 
     @contextlib.contextmanager
-    def client(self, operations=(), channels=(), mode=None, observed=False, query_gate=False):
+    def client(self, operations=(), channels=(), mode=None, observed=False, query_gate=False, reconnect_mode=None, restart=None, stdin_fd=None):
         with tempfile.TemporaryDirectory(prefix='gin-fifo-life-', dir=ROOT / '.build') as tmp:
-            root = Path(tmp) / 'irc'
+            root = restart[0] if restart is not None else Path(tmp) / 'irc'
+            bound = restart[1] if restart is not None else None
             master, slave = pty.openpty()
             before = termios.tcgetattr(slave)
             transcript = fifo.PTYTranscript(master)
@@ -52,7 +53,7 @@ class DynamicFIFO(unittest.TestCase):
                 fcntl.fcntl(gate_r, fcntl.F_SETFL, fcntl.fcntl(gate_r, fcntl.F_GETFL) | os.O_NONBLOCK)
                 descriptors += [gate_r, gate_w]
             try:
-                with self.fixture(mode or ('lifecycle' if channels else 'fifo'), operations, channels) as (state, origin):
+                with self.fixture(mode or ('lifecycle' if channels else 'fifo'), operations, channels, reconnect_mode, bound=bound) as (state, origin):
                     binary = ROOT / ('.build/gin_account_admission_observer' if observed or dynamic.SETUP_PROFILE else '.build/gin')
                     env = dict(os.environ, GIN_ADMISSION_STATUS_FD=str(status_w))
                     if observed: env['GIN_ADMISSION_OPERATIONS'] = '1'
@@ -60,8 +61,14 @@ class DynamicFIFO(unittest.TestCase):
                     if query_gate:
                         env['GIN_ADMISSION_QUERY_GATE_FD'] = str(gate_r)
                         passed += (gate_r,)
-                    process = PtyProcess(dynamic.PREFIX + [str(binary), origin, 'SyntheticUser',
-                        '-d', str(root), '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp,
+                    launcher = []
+                    options = []
+                    if stdin_fd is not None:
+                        passed += (stdin_fd,)
+                        options = ['-E']
+                        launcher = [os.sys.executable, '-c', 'import os,sys; fd=int(sys.argv[1]); os.dup2(fd,0); os.close(fd); os.execv(sys.argv[2],sys.argv[2:])', str(stdin_fd)]
+                    process = PtyProcess(launcher + dynamic.PREFIX + [str(binary), origin, 'SyntheticUser',
+                        '-d', str(root), '-a', str(self.certdir / 'ca.pem')] + options, slave, cwd=tmp,
                         env=env, pass_fds=passed)
                     state['receipts'] = bytearray()
                     state['terminal'] = transcript.data
@@ -75,6 +82,7 @@ class DynamicFIFO(unittest.TestCase):
                         while time.monotonic() < deadline:
                             collect()
                             if not prompted and b'Password: ' in transcript.data:
+                                state['prompt_flags'] = termios.tcgetattr(slave)[3]
                                 os.write(master, b'HiddenSentinel\n')
                                 prompted = True
                             if predicate(): return True
@@ -86,8 +94,15 @@ class DynamicFIFO(unittest.TestCase):
                         descriptors.append(descriptor)
                         self.assertEqual(os.write(descriptor, data), len(data))
                         return descriptor
-                    self.assertTrue(until(lambda: (root / 'one/@peer/out').exists() and
-                        (root / 'one/@peer/out').read_bytes() == dynamic.line(10)))
+                    if stdin_fd is not None:
+                        self.assertEqual(mode, 'stop-eof')
+                    elif restart is None:
+                        self.assertTrue(until(lambda: (root / 'one/@peer/out').exists() and
+                            (root / 'one/@peer/out').read_bytes() == dynamic.line(10)))
+                    elif mode == 'restart-corrupt':
+                        self.assertTrue(until(lambda: process.poll() is not None))
+                    else:
+                        self.assertTrue(until(lambda: state['records'] == state['expected'][:-3] and (root / 'one/@peer/out').exists()))
                     yield root, state, process, until, write
                     if process.poll() is None:
                         state['shutdown_requested'].set()
@@ -99,6 +114,7 @@ class DynamicFIFO(unittest.TestCase):
                     collect()
                     self.assertTrue(self.lock_available(root))
                     self.assertEqual(termios.tcgetattr(slave), before)
+                    state['terminal_restored'] = termios.tcgetattr(slave) == before
                     for secret in (b'HiddenSentinel', dynamic.wire.TOKEN.encode()):
                         self.assertNotIn(secret, transcript.data)
             finally:
@@ -437,6 +453,637 @@ class DynamicFIFO(unittest.TestCase):
             self.assertEqual((old.stat().st_dev, old.stat().st_ino), identity)
             self.assertEqual(state['records'], state['expected'])
             self.assertIsNone(process.poll())
+
+    def test_account_transport_loss_never_replays_pending_send(self):
+        operations = [
+            {'method': 'POST', 'target': '/networks/one/channels/Aaron/messages', 'body': {'body': 'pending'}},
+        ]
+        with self.client(operations) as (root, state, process, until, write):
+            self.admit(root, state, until)
+            root_peer = root / 'one/@peer/out'
+            root_aaron = root / 'one/@aaron/out'
+            saved_peer = root_peer.read_bytes()
+            saved_aaron = root_aaron.read_bytes()
+            write('one/@aaron/in', b'pending\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertEqual(process.wait(timeout=5), 1)
+            state['operation_cancelled'][0].set()
+            state['operation_release'][0].set()
+            self.assertEqual(len(state['operations']), 1)
+            self.assertEqual(state['records'], state['expected'])
+            self.assertTrue(root_peer.read_bytes().startswith(saved_peer))
+            self.assertTrue(root_aaron.read_bytes().startswith(saved_aaron))
+
+    def test_beta_reconnect_upgrade(self):
+        with self.client(reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3), 'GIN_RECONNECT_UPGRADE')
+            self.assertIsNone(process.poll())
+
+    def test_beta_reconnect_inventory(self):
+        with self.client([{'method': 'POST', 'target': '/networks/one/channels/Peer/messages', 'body': {'body': 'unrelated'}}], reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            self.assertIsNone(process.poll())
+            write('one/@peer/in', b'unrelated\n')
+            entered = until(state['operation_entered'][0].is_set)
+            state['operation_release'][0].set()
+            self.assertTrue(entered and sum((1 for topic, ref in state['joins'] if topic == dynamic.NEW)) == 2, msg='GIN_RECONNECT_INVENTORY')
+
+    def test_beta_reconnect_route(self):
+        with self.client(reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            self.assertIsNone(process.poll())
+
+            # Enqueue the event list after upgrade
+            state['events'].put_nowait([None, None, dynamic.NEW, 'event', {'kind': 'message', 'message': dynamic.row('Aaron', 813)}])
+
+            # Verify the message was delivered through the revalidated route
+            self.assertTrue(until(lambda: dynamic.line(813) in (root / 'one/@aaron/out').read_bytes()), msg='GIN_RECONNECT_ROUTE')
+            self.assertNotIn(dynamic.line(813), (root / 'one/@peer/out').read_bytes())
+
+    def test_beta_reconnect_peer_inode(self):
+        with self.client(reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            fifo = root / 'one/@peer/in'
+            saved = fifo.stat()
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            self.assertIsNone(process.poll())
+            state['events'].put_nowait([None, None, dynamic.NEW, 'event', {'kind': 'message', 'message': dynamic.row('Aaron', 813)}])
+            self.assertTrue(until(lambda: dynamic.line(813) in (root / 'one/@aaron/out').read_bytes()))
+            self.assertNotIn(dynamic.line(813), (root / 'one/@peer/out').read_bytes())
+            self.assertTrue(saved.st_dev == fifo.stat().st_dev and saved.st_ino == fifo.stat().st_ino, msg='GIN_RECONNECT_PEER_INODE')
+
+    def test_beta_reconnect_aaron_inode(self):
+        with self.client(reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            fifo = root / 'one/@aaron/in'
+            saved = fifo.stat()
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            self.assertIsNone(process.poll())
+            state['events'].put_nowait([None, None, dynamic.NEW, 'event', {'kind': 'message', 'message': dynamic.row('Aaron', 813)}])
+            self.assertTrue(until(lambda: dynamic.line(813) in (root / 'one/@aaron/out').read_bytes()))
+            self.assertNotIn(dynamic.line(813), (root / 'one/@peer/out').read_bytes())
+            self.assertTrue(saved.st_dev == fifo.stat().st_dev and saved.st_ino == fifo.stat().st_ino, msg='GIN_RECONNECT_AARON_INODE')
+
+    def test_beta_reconnect_log(self):
+        with self.client(reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            peer = (root / 'one/@peer/out').read_bytes()
+            aaron = (root / 'one/@aaron/out').read_bytes()
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            self.assertIsNone(process.poll())
+            state['events'].put_nowait([None, None, dynamic.NEW, 'event', {'kind': 'message', 'message': dynamic.row('Aaron', 813)}])
+            self.assertTrue(until(lambda: dynamic.line(813) in (root / 'one/@aaron/out').read_bytes()))
+            self.assertNotIn(dynamic.line(813), (root / 'one/@peer/out').read_bytes())
+            self.assertTrue((root / 'one/@peer/out').read_bytes().startswith(peer) and (root / 'one/@aaron/out').read_bytes().startswith(aaron), msg='GIN_RECONNECT_LOG')
+
+    def test_beta_reconnect_stale(self):
+        with self.client(reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            self.assertIsNone(process.poll())
+            self.assertTrue(until(lambda: sum((1 for item in state['joins'] if item[0] == dynamic.NEW)) == 2))
+            old, new = [item[1] for item in state['joins'] if item[0] == dynamic.NEW]
+            self.assertNotEqual(old, new)
+            state['events'].put_nowait([old, None, dynamic.NEW, 'event', {'kind': 'message', 'message': dynamic.row('Aaron', 812)}])
+            state['events'].put_nowait([new, None, dynamic.NEW, 'event', {'kind': 'message', 'message': dynamic.row('Aaron', 813)}])
+            self.assertTrue(until(lambda: dynamic.line(813) in (root / 'one/@aaron/out').read_bytes()))
+            self.assertNotIn(dynamic.line(812), (root / 'one/@aaron/out').read_bytes(), msg='GIN_RECONNECT_STALE')
+
+    def test_beta_reconnect_conflict(self):
+        with self.client(reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            self.assertIsNone(process.poll())
+            self.assertTrue(until(lambda: sum((1 for item in state['joins'] if item[0] == dynamic.NEW)) == 2))
+            old, new = [item[1] for item in state['joins'] if item[0] == dynamic.NEW]
+            self.assertNotEqual(old, new)
+            state['events'].put_nowait([new, None, dynamic.NEW, 'event', {'kind': 'message', 'message': dynamic.row('Peer', 919)}])
+            self.assertEqual(process.wait(timeout=5), 1)
+            self.assertEqual(state['operations'], [], msg='GIN_RECONNECT_CONFLICT')
+
+    def test_beta_reconnect_encrypted(self):
+        with self.client(reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            self.assertIsNone(process.poll())
+            self.assertTrue(until(lambda: sum((1 for item in state['joins'] if item[0] == dynamic.NEW)) == 2))
+            old, new = [item[1] for item in state['joins'] if item[0] == dynamic.NEW]
+            self.assertNotEqual(old, new)
+            state['events'].put_nowait([new, None, dynamic.NEW, 'event', {'kind': 'e2e_message', 'body': 'PrivateSentinel928'}])
+            self.assertEqual(process.wait(timeout=5), 1)
+            self.assertNotIn(b'PrivateSentinel928', b''.join((p.read_bytes() for p in root.rglob('out') if p.is_file())), msg='GIN_RECONNECT_ENCRYPTED')
+
+    def test_beta_reconnect_replay(self):
+        operations = [
+            {'method': 'POST', 'target': '/networks/one/channels/Aaron/messages', 'body': {'body': 'pending'}},
+        ]
+        with self.client(operations, mode='fifo-replay', reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            root_peer = root / 'one/@peer/out'
+            root_aaron = root / 'one/@aaron/out'
+            saved_peer = root_peer.read_bytes()
+            saved_aaron = root_aaron.read_bytes()
+            write('one/@aaron/in', b'pending\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            state['events'].put_nowait([None, None, dynamic.USER, 'event', dynamic.inventory(['Peer', 'Aaron'])])
+            # Enqueue the event list after upgrade
+            state['events'].put_nowait([None, None, dynamic.NEW, 'event', {'kind': 'message', 'message': dynamic.row('Aaron', 812)}])
+
+            # Verify the message was delivered through the revalidated route
+            self.assertTrue(until(lambda: dynamic.line(812) in (root / 'one/@aaron/out').read_bytes()))
+            self.assertNotIn(dynamic.line(812), (root / 'one/@peer/out').read_bytes())
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            self.assertIsNone(process.poll())
+
+            self.assertTrue(until(lambda: sum((1 for item in state['joins'] if item[0] == dynamic.NEW)) == 2))
+            # Enqueue the event list after upgrade
+            state['events'].put_nowait([None, None, dynamic.NEW, 'event', {'kind': 'message', 'message': dynamic.row('Aaron', 813)}])
+
+            # Verify the message was delivered through the revalidated route
+            self.assertTrue(until(lambda: dynamic.line(813) in (root / 'one/@aaron/out').read_bytes()))
+            self.assertNotIn(dynamic.line(813), (root / 'one/@peer/out').read_bytes())
+            state['operation_cancelled'][0].set()
+            state['operation_release'][0].set()
+            self.assertEqual(state['records'], state['expected'])
+            self.assertTrue(root_peer.read_bytes().startswith(saved_peer))
+            self.assertTrue(root_aaron.read_bytes().startswith(saved_aaron))
+        self.assertEqual(len(state['operations']), 1, msg='GIN_RECONNECT_REPLAY')
+
+    def test_beta_reconnect_uncertain(self):
+        operations = [
+            {'method': 'POST', 'target': '/networks/one/channels/Aaron/messages', 'body': {'body': 'pending'}},
+        ]
+        with self.client(operations, observed=True) as (root, state, process, until, write):
+            self.admit(root, state, until)
+            root_peer = root / 'one/@peer/out'
+            root_aaron = root / 'one/@aaron/out'
+            saved_peer = root_peer.read_bytes()
+            saved_aaron = root_aaron.read_bytes()
+            write('one/@aaron/in', b'pending\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertEqual(process.wait(timeout=5), 1)
+            state['operation_cancelled'][0].set()
+            state['operation_release'][0].set()
+            self.assertEqual(len(state['operations']), 1)
+            self.assertEqual(state['records'], state['expected'])
+            self.assertTrue(root_peer.read_bytes().startswith(saved_peer))
+            self.assertTrue(root_aaron.read_bytes().startswith(saved_aaron))
+        first = next((line.split() for line in state['receipts'].splitlines() if line.startswith(b'S 1 ')))
+        self.assertEqual(first[3], b'4', msg='GIN_RECONNECT_UNCERTAIN')
+        self.assertEqual(first[5], b'1')
+
+    def test_beta_reconnect_backoff(self):
+        for _ in range(2):
+            with self.client(mode='fifo-backoff', reconnect_mode='real') as (root, state, process, until, write):
+                self.admit(root, state, until)
+                sent = threading.Event()
+                state['events'].put_nowait((b'', 8, True, sent))
+                self.assertTrue(sent.wait(3))
+                self.assertEqual(process.wait(timeout=8), 1)
+                self.assertEqual(state['ws'], 3, msg='GIN_RECONNECT_BACKOFF')
+                self.assertEqual(state['records'], state['expected'])
+
+    def test_beta_reconnect_expiry(self):
+        with self.client(mode='fifo-expiry', reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertEqual(process.wait(timeout=8), 1)
+            self.assertEqual(state['ws'], 2)
+            self.assertEqual(state['records'], state['expected'], msg='GIN_RECONNECT_EXPIRY')
+
+    def test_beta_reconnect_heartbeat(self):
+        with self.client(mode='fifo-heartbeat') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            self.assertTrue(state['heartbeat_ack'].wait(40))
+            self.assertEqual(process.wait(timeout=16), 1, msg='GIN_RECONNECT_HEARTBEAT')
+            self.assertEqual(state['records'], state['expected'])
+
+    def test_beta_reconnect_history(self):
+        with self.client(mode='fifo-history', reconnect_mode='real') as (root, state, process, until, write):
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            self.assertIsNone(process.poll())
+            self.assertTrue(until(state['joined'].is_set))
+            state['ack'].set()
+            self.assertTrue(until(state['http'].is_set))
+            state['release'].set()
+            self.assertTrue(until(lambda: (root / 'one/@aaron/out').read_bytes() == dynamic.line(10) + dynamic.line(20)), msg='GIN_RECONNECT_HISTORY')
+            self.assertTrue(until(lambda: dynamic.line(30) in (root / 'one/@peer/out').read_bytes()))
+            self.assertEqual(state['records'], state['expected'])
+
+    def test_beta_restart_prompt(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+            self.assertEqual(process.returncode, 0)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                self.assertIn(b'Password: ', state['terminal'], msg='GIN_RESTART_PROMPT')
+
+    def test_beta_restart_echo(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+            self.assertEqual(process.returncode, 0)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                self.assertFalse(state['prompt_flags'] & termios.ECHO, msg='GIN_RESTART_ECHO')
+
+    def test_beta_restart_token(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+            self.assertEqual(process.returncode, 0)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                data = b''.join((p.read_bytes() for p in root.rglob('*') if p.is_file() and (not p.is_symlink())))
+                self.assertFalse(b'HiddenSentinel' in data or dynamic.wire.TOKEN.encode() in data, msg='GIN_RESTART_TOKEN')
+
+    def test_beta_restart_lock(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+            self.assertEqual(process.returncode, 0)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                self.assertFalse(self.lock_available(root), msg='GIN_RESTART_LOCK')
+            self.assertEqual(process.returncode, 0)
+            self.assertTrue(self.lock_available(root))
+
+    def test_beta_restart_paths(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared, channels=('#old',), mode='fifo') as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                paths = (root / 'one/#old', root / 'one/@peer')
+                saved = [(p.stat().st_dev, p.stat().st_ino) for p in paths]
+            self.assertEqual(process.returncode, 0)
+            with self.client(restart=shared, channels=('#old',), mode='fifo') as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                self.assertEqual(saved, [(p.stat().st_dev, p.stat().st_ino) for p in paths], msg='GIN_RESTART_PATHS')
+
+    def test_beta_restart_prefix(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                output = root / 'one/@peer/out'
+                saved = output.read_bytes()
+                self.assertTrue(saved)
+            self.assertEqual(process.returncode, 0)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                state['events'].put_nowait([None, None, dynamic.NETWORK + '/channel:peer', 'event', {'kind': 'message', 'message': dynamic.row('Peer', 942)}])
+                self.assertTrue(until(lambda: output.read_bytes().endswith(dynamic.line(942))))
+                self.assertTrue(output.read_bytes().startswith(saved), msg='GIN_RESTART_PREFIX')
+
+    def test_beta_restart_anchor(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+            self.assertEqual(process.returncode, 0)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                self.assertIn(b'Password: ', state['terminal'], msg='GIN_RESTART_ANCHOR')
+
+    def test_beta_restart_unknown(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+            self.assertEqual(process.returncode, 0)
+            with self.client(restart=(Path(tmp) / 'irc', listener)) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                self.assertIn(b'Password: ', state['terminal'], msg='GIN_RESTART_PROMPT')
+                self.assertIn(b'Password: ', state['terminal'], msg='GIN_RESTART_UNKNOWN')
+
+    def test_beta_restart_anchor_request(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                peer = root / 'one/@peer'
+                output = peer / 'out'
+                checkpoint = peer / '.gin.checkpoint'
+                self.assertTrue(until(lambda: output.read_bytes() == dynamic.line(10)))
+            self.assertEqual(process.returncode, 0)
+            data = checkpoint.read_bytes()
+            self.assertEqual(data[:8], b'GINCP\x00\x00\x01')
+            self.assertEqual(int.from_bytes(data[32:40], 'big'), output.stat().st_ino)
+            self.assertEqual(int.from_bytes(data[40:48], 'big'), output.stat().st_size)
+            checkpoint.write_bytes(data[:8] + 10 .to_bytes(8, 'big') + data[16:])
+            with self.client(restart=shared, mode='restart-anchor') as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                requests = [target for method, target in state['records'] if method == 'GET' and '/channels/Peer/messages?' in target]
+                self.assertEqual(requests, [dynamic.path('Peer').replace('after=0', 'after=10')], msg='GIN_RESTART_ANCHOR')
+                self.assertTrue(until(lambda: output.read_bytes().endswith(dynamic.line(11))))
+
+    def test_beta_restart_unknown_request(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                peer = root / 'one/@peer'
+                output = peer / 'out'
+                checkpoint = peer / '.gin.checkpoint'
+                self.assertTrue(until(lambda: output.read_bytes() == dynamic.line(10)))
+            self.assertEqual(process.returncode, 0)
+            data = checkpoint.read_bytes()
+            self.assertEqual(data[:8], b'GINCP\x00\x00\x01')
+            self.assertEqual(int.from_bytes(data[32:40], 'big'), output.stat().st_ino)
+            self.assertEqual(int.from_bytes(data[40:48], 'big'), output.stat().st_size)
+            checkpoint.unlink()
+            self.assertFalse(checkpoint.exists())
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                requests = [target for method, target in state['records'] if method == 'GET' and '/channels/Peer/messages?' in target]
+                self.assertEqual(requests, [dynamic.path('Peer')], msg='GIN_RESTART_UNKNOWN')
+                self.assertTrue(until(lambda: checkpoint.is_file()))
+                self.assertEqual(int.from_bytes(checkpoint.read_bytes()[16:24], 'big'), 1)
+
+    def test_beta_restart_live_max(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared, mode='restart-live') as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                peer = root / 'one/@peer'
+                output = peer / 'out'
+                checkpoint = peer / '.gin.checkpoint'
+                self.assertTrue(until(lambda: output.read_bytes() == dynamic.line(10) + dynamic.line(942)))
+            self.assertEqual(process.returncode, 0)
+            data = checkpoint.read_bytes()
+            self.assertEqual(data[:8], b'GINCP\x00\x00\x01')
+            self.assertEqual(int.from_bytes(data[32:40], 'big'), output.stat().st_ino)
+            self.assertEqual(int.from_bytes(data[40:48], 'big'), output.stat().st_size)
+            self.assertEqual(int.from_bytes(data[8:16], 'big'), 0, msg='GIN_RESTART_LIVE_MAX')
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                requests = [target for method, target in state['records'] if method == 'GET' and '/channels/Peer/messages?' in target]
+                self.assertEqual(requests, [dynamic.path('Peer')])
+
+    def test_beta_restart_corrupt(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared, channels=('#old',), mode='fifo') as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                other = root / 'one/#old/out'
+                checkpoint = root / 'one/@peer/.gin.checkpoint'
+                self.assertTrue(until(lambda: checkpoint.is_file() and other.read_bytes() == dynamic.line(10)))
+                saved = other.read_bytes()
+            self.assertEqual(process.returncode, 0)
+            self.assertTrue(checkpoint.read_bytes().startswith(b'GINCP'))
+            checkpoint.write_bytes(b'broken')
+            with self.client(restart=shared, channels=('#old',), mode='restart-corrupt') as (root, state, process, until, write):
+                self.assertEqual(state['ws'], 2)
+                self.assertEqual(process.returncode, 1, msg='GIN_RESTART_CORRUPT')
+                self.assertEqual(other.read_bytes(), saved)
+                self.assertEqual(checkpoint.read_bytes(), b'broken')
+
+    def test_beta_restart_resend(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            target = '/networks/one/channels/Peer/messages'
+            operations = [{'method': 'POST', 'target': target, 'body': {'body': 'pending'}}]
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(operations, mode='lifecycle', restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                write('one/@peer/in', b'pending\n')
+                self.assertTrue(until(state['operation_entered'][0].is_set))
+                state['shutdown_requested'].set()
+                process.send_signal(signal.SIGTERM)
+                self.assertEqual(process.wait(timeout=5), 0)
+                state['operation_cancelled'][0].set()
+                state['operation_release'][0].set()
+                self.assertEqual(state['operations'], [('POST', target)])
+            self.assertEqual(process.returncode, 0)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                state['events'].put_nowait([None, None, dynamic.NETWORK + '/channel:peer', 'event', {'kind': 'message', 'message': dynamic.row('Peer', 951)}])
+                self.assertTrue(until(lambda: (root / 'one/@peer/out').read_bytes().endswith(dynamic.line(951))))
+            self.assertEqual(process.returncode, 0)
+            self.assertNotIn(('POST', target), state['records'], msg='GIN_RESTART_RESEND')
+
+    def test_beta_restart_encrypted(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            shared = (Path(tmp) / 'irc', listener)
+            with self.client(restart=shared) as (root, state, process, until, write):
+                self.assertIsNone(process.poll())
+                peer = root / 'one/@peer'
+                checkpoint = peer / '.gin.checkpoint'
+                output = peer / 'out'
+                self.assertTrue(until(lambda: checkpoint.is_file() and output.read_bytes() == dynamic.line(10)))
+            self.assertEqual(process.returncode, 0)
+            saved = checkpoint.read_bytes()
+            self.assertTrue(saved.startswith(b'GINCP'))
+            with self.client(restart=shared, mode='restart-encrypted') as (root, state, process, until, write):
+                self.assertIn(('GET', dynamic.path('Peer')), state['records'])
+                self.assertEqual(process.wait(timeout=5), 1, msg='GIN_RESTART_ENCRYPTED')
+            self.assertEqual(output.read_bytes(), dynamic.line(10))
+            self.assertEqual(checkpoint.read_bytes(), saved)
+            self.assertNotIn(b'PrivateRestartSentinel', state['terminal'])
+
+    def test_beta_stop_eof(self):
+        # Anonymous pipes can be bidirectional on BSD. The -E contract
+        # requires a nonblocking, read-only FIFO descriptor.
+        with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, contextlib.ExitStack() as stack:
+            path = Path(tmp) / 'stdin'
+            os.mkfifo(path, 0o600)
+            read_fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            stack.callback(os.close, read_fd)
+            writer = stack.enter_context(path.open('wb', buffering=0))
+            with self.client(mode='stop-eof', stdin_fd=read_fd) as (root, state, process, until, write):
+                started = until(lambda: (root / 'one/@peer/out').exists() and (root / 'one/@peer/out').read_bytes() == dynamic.line(10))
+                self.assertTrue(started, msg='GIN_STOP_EOF')
+                state['begin'].set()
+                self.assertTrue(until(state['joined'].is_set))
+                state['ack'].set()
+                self.assertTrue(until(state['http'].is_set))
+                self.assertIsNone(process.poll())
+                state['shutdown_requested'].set()
+                writer.close()
+                self.assertEqual(process.wait(timeout=5), 0)
+                state['cancelled'].set()
+                state['release'].set()
+
+    def test_beta_stop_signal(self):
+        with self.client(mode='cancel-http') as (root, state, process, until, write):
+            state['begin'].set()
+            self.assertTrue(until(state['joined'].is_set))
+            state['ack'].set()
+            self.assertTrue(until(state['http'].is_set))
+            self.assertIsNone(process.poll())
+            self.assertTrue(until(lambda: dynamic.line(30) in (root / 'one/@peer/out').read_bytes()))
+            state['shutdown_requested'].set()
+            process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.wait(timeout=5), 0, msg='GIN_STOP_SIGNAL')
+            state['cancelled'].set()
+            state['release'].set()
+
+    def test_beta_stop_mutation(self):
+        target = '/networks/one/channels/Peer/messages'
+        operations = [{'method': 'POST', 'target': target, 'body': {'body': 'pending'}}]
+        with self.client(operations, observed=True) as (root, state, process, until, write):
+            self.assertIsNone(process.poll())
+            self.admit(root, state, until)
+            write('one/@peer/in', b'pending\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            state['shutdown_requested'].set()
+            process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.wait(timeout=5), 0)
+            state['operation_cancelled'][0].set()
+            state['operation_release'][0].set()
+            self.assertEqual(state['operations'], [('POST', target)])
+        receipt = next((line.split() for line in state['receipts'].splitlines() if line.startswith(b'S 1 ')))
+        self.assertEqual(receipt[5], b'1')
+        self.assertEqual(receipt[3], b'4', msg='GIN_STOP_MUTATION')
+
+    def test_beta_stop_lock(self):
+        target = '/networks/one/channels/Peer/messages'
+        operations = [{'method': 'POST', 'target': target, 'body': {'body': 'pending'}}]
+        with self.client(operations) as (root, state, process, until, write):
+            self.assertIsNone(process.poll())
+            self.admit(root, state, until)
+            write('one/@peer/in', b'pending\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            state['shutdown_requested'].set()
+            self.assertFalse(self.lock_available(root))
+            process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.wait(timeout=5), 0)
+            state['operation_cancelled'][0].set()
+            state['operation_release'][0].set()
+            self.assertEqual(state['operations'], [('POST', target)])
+            self.assertTrue(self.lock_available(root), msg='GIN_STOP_LOCK')
+
+    def test_beta_stop_other_log(self):
+        target = '/networks/one/channels/Peer/messages'
+        operations = [{'method': 'POST', 'target': target, 'body': {'body': 'pending'}}]
+        with self.client(operations) as (root, state, process, until, write):
+            self.assertIsNone(process.poll())
+            self.admit(root, state, until)
+            other = root / 'one/@aaron/out'
+            saved = other.read_bytes()
+            self.assertIn(dynamic.line(20), saved)
+            write('one/@peer/in', b'pending\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            state['shutdown_requested'].set()
+            process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.wait(timeout=5), 0)
+            state['operation_cancelled'][0].set()
+            state['operation_release'][0].set()
+            self.assertEqual(state['operations'], [('POST', target)])
+            self.assertEqual(other.read_bytes(), saved, msg='GIN_STOP_OTHER_LOG')
+
+    def test_beta_stop_terminal(self):
+        with self.client(mode='cancel-http') as (root, state, process, until, write):
+            state['begin'].set()
+            self.assertTrue(until(state['joined'].is_set))
+            state['ack'].set()
+            self.assertTrue(until(state['http'].is_set))
+            self.assertIsNone(process.poll())
+            self.assertTrue(until(lambda: dynamic.line(30) in (root / 'one/@peer/out').read_bytes()))
+            state['shutdown_requested'].set()
+            process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.wait(timeout=5), 0)
+            state['cancelled'].set()
+            state['release'].set()
+        self.assertTrue(state['terminal_restored'], msg='GIN_STOP_TERMINAL')
+
+    def test_beta_stop_waiters(self):
+        with self.client(mode='stop-rejoin', reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(state['startup'].is_set))
+            self.assertIsNone(process.poll())
+            state['shutdown_requested'].set()
+            process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.wait(timeout=5), 0)
+            state['startup_release'].set()
+        self.assertEqual(state['ws'], 3)
+        self.assertTrue(all((not worker.is_alive() for worker in state['workers'])), msg='GIN_STOP_WAITERS')
+
+    def test_beta_stop_pending_input(self):
+        target = '/networks/one/channels/Peer/messages'
+        operations = [{'method': 'POST', 'target': target, 'body': {'body': 'pending'}}]
+        with self.client(operations) as (root, state, process, until, write):
+            self.assertIsNone(process.poll())
+            self.admit(root, state, until)
+            write('one/@peer/in', b'pending\n')
+            self.assertTrue(until(state['operation_entered'][0].is_set))
+            queued = write('one/@peer/in', b'queued-next\n')
+            state['shutdown_requested'].set()
+            process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.wait(timeout=5), 0)
+            state['operation_cancelled'][0].set()
+            state['operation_release'][0].set()
+            self.assertEqual(state['operations'], [('POST', target)])
+            remaining = array.array('i', [0])
+            fcntl.ioctl(queued, termios.FIONREAD, remaining, True)
+            self.assertEqual(remaining[0], len(b'queued-next\n'), msg='GIN_STOP_PENDING_INPUT')
+
+
 
 
 if __name__ == '__main__':

@@ -55,4 +55,5 @@ struct gin_account_output_hot_result gin_account_output_hot_status(
  const struct gin_account_sinks *, const struct gin_account_plan *,
  const struct gin_account_receive *, const struct gin_account_registry *,
  const struct gin_account_registry_scope *, uint64_t, size_t);
+int gin_account_output_rebind(struct gin_account_output *h);
 #endif

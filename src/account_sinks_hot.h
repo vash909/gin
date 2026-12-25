@@ -45,4 +45,5 @@ struct gin_account_sinks_hot_result gin_account_sinks_hot_bind(
 struct gin_account_sinks_hot_result gin_account_sinks_hot_append(
  struct gin_account_sinks *sinks, const struct gin_account_registry_scope *active_scope,
  uint64_t expected_generation, size_t window_index);
+int gin_account_sinks_rebind(struct gin_account_sinks *s);
 #endif

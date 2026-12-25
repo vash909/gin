@@ -29,6 +29,31 @@ enum gin_history_code gin_account_history_handoff_take(
  h->binding=result->binding;h->failed=GIN_HISTORY_OK;
  result->retained=NULL;*out=h;return GIN_HISTORY_OK;
 }
+static int live_route_matches(const struct gin_account_history_handoff *h, const struct gin_history_scope *current)
+{
+    if (!h || !current) {
+        return 0;
+    }
+
+    const struct gin_history_scope *old = gin_history_page_scope(gin_history_recovery_view(h->recovery));
+    if (!old) {
+        return 0;
+    }
+
+    if (!h->binding.receiver || !h->binding.registry) {
+        return gin_history_scope_equal(old, current);
+    }
+
+    const struct gin_account_registry_scope *s = gin_account_registry_scope(h->binding.registry);
+    if (!s || s->epoch == 0 || s->epoch < old->socket_epoch || s->epoch != gin_account_receive_epoch(h->binding.receiver)) {
+        return 0;
+    }
+
+    struct gin_history_scope expected = *old;
+    expected.socket_epoch = s->epoch;
+
+    return gin_history_scope_equal(&expected, current);
+}
 enum gin_history_code gin_account_history_handoff_classify(
  struct gin_account_history_handoff *h, uint64_t generation,
  const struct gin_history_page *page)
@@ -41,7 +66,7 @@ enum gin_history_code gin_account_history_handoff_classify(
  if(h->failed!=GIN_HISTORY_OK) return h->failed;
  view=gin_history_recovery_view(h->recovery);
  if(generation!=h->generation ||
-    !gin_history_scope_equal(gin_history_page_scope(view),gin_history_page_scope(page)))
+    !live_route_matches(h,gin_history_page_scope(page)))
   return GIN_HISTORY_STALE;
  row=gin_history_page_row(page,0);
  if(!row || row->id<=0) return GIN_HISTORY_INVALID;
@@ -68,8 +93,7 @@ enum gin_history_code gin_account_history_handoff_check(struct gin_account_histo
   h->failed=GIN_HISTORY_STALE;return h->failed;
  }
  code=gin_account_history_one_current(in,&h->last_ms,&scope);
- if(code==GIN_HISTORY_OK&&!gin_history_scope_equal(&scope,
-    gin_history_page_scope(gin_history_recovery_view(h->recovery)))) code=GIN_HISTORY_STALE;
+ if(code==GIN_HISTORY_OK&&!live_route_matches(h,&scope)) code=GIN_HISTORY_STALE;
  if(code!=GIN_HISTORY_OK){h->failed=code;return code;}
  if(input_ready&&(gin_account_receive_state(in->receiver)!=GIN_CONNECT_READY||
     !gin_account_receive_drained(in->receiver)||gin_account_receive_peek(in->receiver)))
@@ -88,8 +112,7 @@ enum gin_history_code gin_account_history_handoff_reconcile(struct gin_account_h
     in->output!=h->binding.output || in->registry!=h->binding.registry ||
     in->window_index!=h->binding.window_index) {h->failed=GIN_HISTORY_STALE;return h->failed;}
  code=gin_account_history_one_current(in,&h->last_ms,&scope);
- if(code==GIN_HISTORY_OK && !gin_history_scope_equal(&scope,
-    gin_history_page_scope(gin_history_recovery_view(h->recovery)))) code=GIN_HISTORY_STALE;
+ if(code==GIN_HISTORY_OK && !live_route_matches(h,&scope)) code=GIN_HISTORY_STALE;
  if(code!=GIN_HISTORY_OK) {h->failed=code;return code;}
  h->generation=in->generation;return GIN_HISTORY_OK;
 }
