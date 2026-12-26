@@ -43,7 +43,7 @@ heartbeat BUSY without admitting an operation; its original five-second
 allowance covers submission and the Native reply. Already admitted mutations
 are never retried. The owner takes actual terminal receipts before admission
 and shutdown. Heartbeats use a 30-second interval and 10-second reply timeout;
-this account path has no automatic reconnect yet.
+the account owner permits [one guarded peer-close retry](ACCOUNT.md#recovery).
 
 A completely appended recovery transfers its immutable baseline to a handoff.
 The current-binding guard additionally requires Native READY, an actual
@@ -127,5 +127,5 @@ The original 18.4.3 boundary reported logical readiness and LIVE output without
 reading new-window input. [18.4.4](DYNAMIC_FIFO.md) now attaches the real stable
 parser slot and rechecks authority before reads. The fixture still proves bytes
 remain unread before subscription/history, then qualifies actual new input.
-Filesystem presence alone is not usable input. Account-wide reconnect/restart,
-live Grappa qualification and release acceptance remain later work.
+Filesystem presence alone is not usable input. The [account workflow](ACCOUNT.md) describes the
+local reconnect and restart checks. Live qualification remains open.

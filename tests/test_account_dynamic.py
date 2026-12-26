@@ -133,7 +133,7 @@ class DynamicAccount(unittest.TestCase):
     def fixture(self, mode='observed', operations=(), channels=(), reconnect_mode=None, bound=None):
         explicit = mode.startswith('explicit') or mode in ('heartbeat-query', 'cancel-command', 'fifo-query')
         targets = ['$server', *channels, 'Peer', 'Aaron']
-        if mode in ('lifecycle', 'cold-kicked'):
+        if mode in ('lifecycle', 'cold-kicked', 'snapshot'):
             targets.remove('Aaron')
         runtime_topics = TOPICS[:3] + [NETWORK + '/channel:' + c.lower() for c in channels] + TOPICS[3:]
         boot = dict(BOOT, channels={'one': [{'name': c, 'joined': True, 'source': 'joined'} for c in channels]})
@@ -171,7 +171,7 @@ class DynamicAccount(unittest.TestCase):
                       'metadata', 'http_second', 'heartbeat_ack', 'heartbeat_http',
                       'release_second_live',
                       'heartbeat_query', 'cancelled', 'shutdown_requested',
-                      'shutdown_verified', 'wss_closed')}
+                      'shutdown_verified', 'wss_closed', 'burst_sent')}
             state.update(records=[], joins=[], errors=[], workers=[], eof=[], ws=0,
                          queries=[], focused_gets=0, expected=expected)
             state['events'] = queue.Queue(maxsize=32)
@@ -274,6 +274,9 @@ class DynamicAccount(unittest.TestCase):
                                 assert state['startup_release'].wait(8), 'startup ACK release'
                             send([jr, ref, topic, 'phx_reply', {'status': 'ok',
                                  'response': {'protocol_version': 40} if topic == USER else {}}])
+                            if attempt == 2 and mode == 'snapshot' and topic == NETWORK + '/channel:#old':
+                                send([jr, None, topic, 'event', {'kind': 'joined', 'network': 'one',
+                                      'channel': '#old', 'state': 'joined'}])
                             if attempt == 2 and mode == 'cold-kicked' and topic == USER:
                                 send([jr, None, USER, 'event', {'kind': 'kicked', 'network': 'one',
                                       'channel': '#old', 'state': 'kicked'}])
@@ -342,6 +345,12 @@ class DynamicAccount(unittest.TestCase):
                                     pending2 = None
                                 if state['http'].is_set() and not held:
                                     message('Peer', 30)
+                                    if mode == 'history-overflow':
+                                        # Two rows were sent with ACK. Hold REST past the
+                                        # 512-row recovery budget and account for every send.
+                                        for ident in range(21, 532):
+                                            message('Aaron', ident)
+                                        state['burst_sent'].set()
                                     held = True
                                 if state['metadata'].is_set() and not metadata:
                                     message('Aaron', 25)
@@ -506,7 +515,7 @@ class DynamicAccount(unittest.TestCase):
                                                 return
                                             state['http_second'].set()
                                         assert state['release'].wait(8), 'focused HTTP release'
-                                        if mode in ('cancel-http', 'stop-eof'):
+                                        if mode in ('cancel-http', 'stop-eof', 'history-overflow'):
                                             assert state['cancelled'].is_set(), 'client cancellation not observed'
                                             try:
                                                 closed = stream.recv(1)
@@ -1289,62 +1298,22 @@ class DynamicAccount(unittest.TestCase):
                 self.assertEqual(old.read_bytes(), prefix + line(30), msg='GIN_FAULT_PREFIX')
                 self.assertEqual(new.read_bytes(), b'')
 
-    def test_beta_fault_append(self):
+    def test_reject_directory_in_place_of_new_output(self):
         with tempfile.TemporaryDirectory(dir=str(ROOT / '.build')) as tmp:
             root = Path(tmp) / 'irc'
             old = root / 'one/@peer/out'
             target = root / 'one/@aaron/out'
-            master, slave = pty.openpty()
-            collector = fifo.PTYTranscript(master)
-            proc = None
-            try:
-                with self.fixture('unsafe-path') as (state, origin):
-                    proc = PtyProcess(PREFIX + [str(ROOT / '.build/gin'), origin, 'SyntheticUser', '-d', str(root), '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp)
-                    try:
-
-                        def until(predicate):
-                            deadline = time.monotonic() + (30 if PREFIX else 5)
-                            prompted = False
-                            while time.monotonic() < deadline:
-                                if predicate():
-                                    return True
-                                if proc.poll() is not None:
-                                    return predicate()
-                                if not prompted and b'Password: ' in collector.data:
-                                    self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
-                                    os.write(master, b'HiddenSentinel\n')
-                                    prompted = True
-                                collector.stop.wait(0.01)
-                            return predicate()
-                        self.assertTrue(until(lambda: old.exists() and old.read_bytes() == line(10)))
-                        self.assertFalse(self.lock_available(root))
-                        target.parent.mkdir(mode=448)
-                        target.mkdir(mode=448)
-                        state['begin'].set()
-                        self.assertEqual(proc.wait(timeout=10 if PREFIX else 5), 1, msg='GIN_FAULT_APPEND')
-                        self.assertEqual(old.read_bytes(), line(10))
-                        self.assertEqual(state['ws'], 2)
-                        self.assertFalse(state['joined'].is_set())
-                    finally:
-                        state['release'].set()
-                        if proc.poll() is None:
-                            proc.kill()
-                            proc.wait(timeout=3)
-            finally:
-                if proc is not None:
-                    proc.close()
-                    os.close(master)
-                    os.close(slave)
-
-
-
-
-
-
-
-
-
-
+            with self.fixture('unsafe-path') as (state, origin), contextlib.ExitStack() as cleanup:
+                proc, until = self.start_beta_cli(cleanup, tmp, root, origin)
+                self.assertTrue(until(lambda: old.exists() and old.read_bytes() == line(10)))
+                self.assertFalse(self.lock_available(root))
+                target.parent.mkdir(mode=0o700)
+                target.mkdir(mode=0o700)
+                state['begin'].set()
+                self.assertEqual(proc.wait(timeout=10 if PREFIX else 5), 1)
+                self.assertEqual(old.read_bytes(), line(10))
+                self.assertEqual(state['ws'], 2)
+                self.assertFalse(state['joined'].is_set())
 
 
 if __name__ == '__main__':

@@ -7,6 +7,7 @@ import json
 import os
 import pty
 import signal
+import subprocess
 import tempfile
 import termios
 import threading
@@ -55,6 +56,13 @@ class DynamicFIFO(unittest.TestCase):
             try:
                 with self.fixture(mode or ('lifecycle' if channels else 'fifo'), operations, channels, reconnect_mode, bound=bound) as (state, origin):
                     binary = ROOT / ('.build/gin_account_admission_observer' if observed or dynamic.SETUP_PROFILE else '.build/gin')
+                    staged = os.environ.get('GIN_ACCOUNT_STAGED_BINARY')
+                    if staged:
+                        self.assertFalse(observed or dynamic.SETUP_PROFILE or dynamic.PREFIX)
+                        binary = Path(staged)
+                        self.assertTrue(binary.is_absolute())
+                        self.assertFalse(binary.samefile(ROOT / '.build/gin'))
+                        self.assertEqual(binary.read_bytes(), (ROOT / '.build/gin').read_bytes())
                     env = dict(os.environ, GIN_ADMISSION_STATUS_FD=str(status_w))
                     if observed: env['GIN_ADMISSION_OPERATIONS'] = '1'
                     passed = (status_w,) if observed or dynamic.SETUP_PROFILE else ()
@@ -386,6 +394,33 @@ class DynamicFIFO(unittest.TestCase):
             self.assertEqual(pending[0], 19, 'following FIFO bypassed unaccepted inventory')
             self.assertEqual(state['records'], state['expected'])
             self.assertEqual((root / 'one/@aaron/out').read_bytes(), dynamic.line(10) + dynamic.line(20))
+
+    def test_channel_join_snapshot_is_metadata_only(self):
+        with self.client(channels=('#old',), mode='snapshot') as (root, state, process, until, write):
+            self.assertEqual((root / 'one/#old/out').read_bytes(), dynamic.line(10))
+            self.assertIsNone(process.poll())
+            self.assertEqual(state['records'], state['expected'])
+
+    def test_channel_snapshot_requires_matching_source_and_single_delivery(self):
+        for fault in ('duplicate', 'other-channel', 'other-network', 'state', 'extra'):
+            mode = 'snapshot' if fault == 'duplicate' else 'lifecycle'
+            with self.subTest(fault=fault), self.client(channels=('#old', '#other'), mode=mode) as (root, state, process, until, write):
+                topic = dynamic.NETWORK + '/channel:#old'
+                ref = dict(state['joins'])[topic]
+                row = dict(kind='joined', state='joined', network='one', channel='#old')
+                if fault == 'other-channel':
+                    row['channel'] = '#other'
+                elif fault == 'other-network':
+                    row['network'] = 'two'
+                elif fault == 'state':
+                    row['state'] = 'kicked'
+                elif fault == 'extra':
+                    row['unexpected'] = True
+                state['events'].put_nowait([ref, None, topic, 'event', row])
+                self.assertEqual(process.wait(timeout=5), 1)
+                for target in ('#old', '#other'):
+                    self.assertEqual((root / 'one' / target / 'out').read_bytes(), dynamic.line(10))
+                self.assertEqual(state['operations'], [])
 
     def test_unsupported_topology_and_wrong_lifecycle_source_fail_explicitly(self):
         for kind in ('channels_changed', 'network_detached', 'unknown-channel', 'wrong-source'):
@@ -781,8 +816,12 @@ class DynamicFIFO(unittest.TestCase):
             with self.client(restart=shared) as (root, state, process, until, write):
                 self.assertIsNone(process.poll())
                 output = root / 'one/@peer/out'
-                saved = output.read_bytes()
-                self.assertTrue(saved)
+                # The request ledger advances before the server replies. Wait
+                # for the client to publish both the row and its checkpoint.
+                checkpoint = output.with_name('.gin.checkpoint')
+                saved = dynamic.line(10)
+                self.assertTrue(until(lambda: output.read_bytes() == saved and checkpoint.is_file()))
+                self.assertEqual(int.from_bytes(checkpoint.read_bytes()[40:48], 'big'), len(saved))
             self.assertEqual(process.returncode, 0)
             with self.client(restart=shared) as (root, state, process, until, write):
                 self.assertIsNone(process.poll())
@@ -943,6 +982,96 @@ class DynamicFIFO(unittest.TestCase):
             self.assertEqual(checkpoint.read_bytes(), saved)
             self.assertNotIn(b'PrivateRestartSentinel', state['terminal'])
 
+    def test_focused_history_overflow_keeps_unproven_rows_private(self):
+        with self.client(mode='history-overflow') as (root, state, process, until, write):
+            state['begin'].set()
+            self.assertTrue(until(state['joined'].is_set))
+            state['ack'].set()
+            self.assertTrue(until(state['http'].is_set))
+            self.assertTrue(state['burst_sent'].wait(5))
+            self.assertEqual(process.wait(timeout=10 if dynamic.PREFIX else 5), 1)
+            state['cancelled'].set()
+            state['release'].set()
+            peer = root / 'one/@aaron'
+            self.assertEqual((peer / 'out').read_bytes(), b'')
+            self.assertFalse((peer / '.gin.checkpoint').exists())
+            self.assertTrue((root / 'one/@peer/out').read_bytes().startswith(dynamic.line(10)))
+            self.assertTrue(self.lock_available(root))
+
+    def test_account_shell_exchange(self):
+        target = '/networks/one/channels/Aaron/messages'
+        operations = [
+            {'method': 'POST', 'target': target, 'body': {'body': 'shell-sentinel'}},
+            {'method': 'POST', 'target': '/networks/one/channels', 'body': {'name': '#Temporary'}},
+            {'method': 'DELETE', 'target': '/networks/one/channels/%23Temporary', 'body': None},
+        ]
+        with self.client(operations, mode='fifo-query') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            self.assertFalse(state['prompt_flags'] & termios.ECHO)
+            self.assertEqual(state['ws'], 2)
+
+            def send(record):
+                subprocess.run(['sh', '-ec', 'printf "%s\\n" "$1" > "$2"', 'gin-test',
+                                record, str(root / 'one/@aaron/in')], timeout=4, check=True)
+
+            send('/query Zulu')
+            self.assertTrue(until(state['query_sent'].is_set))
+            state['query_ack'].set()
+            self.assertTrue(until(state['http2'].is_set))
+            state['release_second_live'].set()
+            self.assertTrue(until(lambda: (root / 'one/@peer/out').read_bytes().endswith(dynamic.line(35))))
+            state['release2'].set()
+            zulu = root / 'one/@zulu/out'
+            self.assertTrue(until(lambda: zulu.exists() and zulu.read_bytes() ==
+                                  dynamic.line(10) + dynamic.line(20) + dynamic.line(30)))
+            for index, record in enumerate(('shell-sentinel', '/join #Temporary', '/part #Temporary')):
+                send(record)
+                self.assertTrue(until(state['operation_entered'][index].is_set))
+                state['operation_release'][index].set()
+            self.assertEqual(state['records'], state['expected'])
+            self.assertEqual(state['ws'], 2)
+            self.assertIsNone(process.poll())
+            self.assertFalse((root / '.gin.credentials').exists())
+            for path in root.rglob('*'):
+                if path.is_file():
+                    data = path.read_bytes()
+                    for secret in (b'HiddenSentinel', dynamic.wire.TOKEN.encode(), b'shell-sentinel'):
+                        self.assertNotIn(secret, data)
+        self.assertEqual(process.returncode, 0)
+        for text in (b'shell-sentinel', b'row10', b'row35', b'sender'):
+            self.assertNotIn(text, state['terminal'])
+
+    def test_checkpoint_fault_before_and_after_append(self):
+        for fault in ('out', '.gin.checkpoint'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
+                listener.bind(('127.0.0.1', 0))
+                shared = (Path(tmp) / 'irc', listener)
+                with self.client(restart=shared) as (root, state, process, until, write):
+                    peer = root / 'one/@peer'
+                    output = peer / 'out'
+                    checkpoint = peer / '.gin.checkpoint'
+                    self.assertTrue(until(lambda: checkpoint.is_file() and output.read_bytes() == dynamic.line(10)))
+                    original = checkpoint.read_bytes()
+                    prefix = output.read_bytes()
+                    self.assertEqual(int.from_bytes(original[40:48], 'big'), len(prefix))
+                    # An extra hard link invalidates only the chosen publication guard.
+                    alias = root / 'alias'
+                    os.link(peer / fault, alias)
+                    state['events'].put_nowait([None, None, dynamic.NETWORK + '/channel:peer', 'event',
+                                                {'kind': 'message', 'message': dynamic.row('Peer', 942)}])
+                    self.assertEqual(process.wait(timeout=10 if dynamic.PREFIX else 5), 1)
+                    self.assertEqual(checkpoint.read_bytes(), original)
+                    expected = prefix if fault == 'out' else prefix + dynamic.line(942)
+                    self.assertEqual(output.read_bytes(), expected)
+                    self.assertTrue(os.path.samestat(alias.stat(), (peer / fault).stat()))
+                    alias.unlink()
+                if fault == '.gin.checkpoint':
+                    # The stale length alone must prevent trusting or rewriting this tail.
+                    with self.client(restart=shared, mode='restart-corrupt') as (_, _, retry, _, _):
+                        self.assertEqual(retry.returncode, 1)
+                        self.assertEqual(output.read_bytes(), expected)
+                        self.assertEqual(checkpoint.read_bytes(), original)
+
     def test_beta_stop_eof(self):
         # Anonymous pipes can be bidirectional on BSD. The -E contract
         # requires a nonblocking, read-only FIFO descriptor.
@@ -1072,7 +1201,23 @@ class DynamicFIFO(unittest.TestCase):
             self.admit(root, state, until)
             write('one/@peer/in', b'pending\n')
             self.assertTrue(until(state['operation_entered'][0].is_set))
-            queued = write('one/@peer/in', b'queued-next\n')
+            record = b'queued-next\n'
+            queued = write('one/@peer/in', record)
+            # Atomic records must stay queued behind the unresolved POST.
+            # Fill the real nonblocking pipe up to a bounded high-water mark.
+            pending = len(record)
+            batch = record * 32
+            for _ in range(4096):
+                try:
+                    written = os.write(queued, batch)
+                except BlockingIOError:
+                    break
+                self.assertEqual(written, len(batch))
+                pending += written
+            else:
+                self.fail('FIFO did not apply backpressure within the test budget')
+            self.assertGreater(pending, len(record))
+            self.assertFalse(self.lock_available(root))
             state['shutdown_requested'].set()
             process.send_signal(signal.SIGTERM)
             self.assertEqual(process.wait(timeout=5), 0)
@@ -1081,7 +1226,8 @@ class DynamicFIFO(unittest.TestCase):
             self.assertEqual(state['operations'], [('POST', target)])
             remaining = array.array('i', [0])
             fcntl.ioctl(queued, termios.FIONREAD, remaining, True)
-            self.assertEqual(remaining[0], len(b'queued-next\n'), msg='GIN_STOP_PENDING_INPUT')
+            self.assertEqual(remaining[0], pending, msg='GIN_STOP_PENDING_INPUT')
+            self.assertTrue(self.lock_available(root))
 
 
 

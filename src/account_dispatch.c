@@ -17,6 +17,7 @@ struct gin_account_dispatch {
     uint64_t generation;
     size_t cold_windows;
     unsigned char admitted[64];
+    unsigned char joined_snapshot[64];
 };
 struct gin_account_inventory {
     struct gin_topology *topology;
@@ -299,8 +300,12 @@ static enum gin_session_code dispatch_next(struct gin_account_dispatch *d,
         const char *details[]={"by","reason","inviter"};
         json_t *numeric=json_object_get(o,"numeric");
         network=dispatch_text(o,"network");target=dispatch_text(o,"channel");
-        /* Only the authenticated joined root publisher is accepted here. */
-        if(v->source_index || !network || !target ||
+        /* Live authority belongs to the user topic. A channel subscription
+         * can echo its existing joined state once, with its own join ref.
+         * This metadata cannot grant input, change lifecycle or append. */
+        if(v->source_index && (typed!=3 || !v->fields.join_ref || !source_target ||
+           strcmp(kind,"joined") || json_object_size(o)!=4)) goto done;
+        if(!network || !target ||
             gin_name_prepare(network,target,d->chantypes,&name)<0) goto done;
         for(i=0;i<dispatch_network_count(d);i++) {
             net=dispatch_network_at(d,i);if(!strcmp(net->slug,network)) break;
@@ -326,6 +331,18 @@ static enum gin_session_code dispatch_next(struct gin_account_dispatch *d,
         if(i==dispatch_window_count(d)) {code=typed==3?GIN_SESSION_UNSUPPORTED:GIN_SESSION_OK;goto done;}
         if(typed==3) {
             if(window->role!=GIN_REMOTE_CHANNEL || !window->joined) {code=GIN_SESSION_UNSUPPORTED;goto done;}
+            if(v->source_index) {
+                const struct gin_connect_subscription *sub=
+                    gin_account_registry_source_at(d->registry,v->source_index);
+                struct gin_name bound;
+                if(!sub || !sub->network || strcmp(sub->network,network) ||
+                   gin_name_prepare(sub->network,source_target,d->chantypes,&bound)<0 ||
+                   strcmp(bound.canonical_target,name.canonical_target) ||
+                   i>=sizeof(d->joined_snapshot) || d->joined_snapshot[i]) goto done;
+                d->joined_snapshot[i]=1;
+                code=GIN_SESSION_OK;
+                goto done;
+            }
             change.window_index=i;
             change.state=!strcmp(kind,"joined")?GIN_ACCOUNT_WINDOW_JOINED:
                 !strcmp(kind,"window_invite_declined")?GIN_ACCOUNT_WINDOW_UNCHANGED:GIN_ACCOUNT_WINDOW_SUSPENDED;
@@ -453,6 +470,7 @@ int gin_account_dispatch_rebind(struct gin_account_dispatch *d) {
     }
 
     if (!gin_account_registry_rebind(d->registry, d->epoch, next)) return 0;
+    memset(d->joined_snapshot,0,sizeof(d->joined_snapshot));
     d->epoch = next;
     return 1;
 }

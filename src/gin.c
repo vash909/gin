@@ -34,7 +34,7 @@ static void
 usage(void)
 {
     fputs("Usage: gin --help | --version\n"
-         "       gin SERVER USER [-d ROOT] [-a CA_FILE]\n"
+         "       gin SERVER USER [-d ROOT] [-a CA_FILE] [-E]\n"
          "       gin init -d ROOT -n NETWORK -c TARGET\n"
          "       gin init  [-f FILE] [-d ROOT] [-n NETWORK] [-c TARGET] [-T CHANTYPES]\n"
          "       gin check [-f FILE] [-d ROOT] [-n NETWORK] [-c TARGET] [-T CHANTYPES]\n"
