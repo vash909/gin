@@ -816,8 +816,12 @@ class DynamicFIFO(unittest.TestCase):
             with self.client(restart=shared) as (root, state, process, until, write):
                 self.assertIsNone(process.poll())
                 output = root / 'one/@peer/out'
-                saved = output.read_bytes()
-                self.assertTrue(saved)
+                # The request ledger advances before the server replies. Wait
+                # for the client to publish both the row and its checkpoint.
+                checkpoint = output.with_name('.gin.checkpoint')
+                saved = dynamic.line(10)
+                self.assertTrue(until(lambda: output.read_bytes() == saved and checkpoint.is_file()))
+                self.assertEqual(int.from_bytes(checkpoint.read_bytes()[40:48], 'big'), len(saved))
             self.assertEqual(process.returncode, 0)
             with self.client(restart=shared) as (root, state, process, until, write):
                 self.assertIsNone(process.poll())
