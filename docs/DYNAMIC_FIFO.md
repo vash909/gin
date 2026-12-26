@@ -117,6 +117,6 @@ exact registration and rebuild closure. `make check-account-dynamic-valgrind`
 runs both fixtures locally with strict errors/leaks and the explicitly private
 instrumented setup profile. No GitHub Valgrind job is added. Current-head
 required compiler/platform/sanitizer CI and the native suite qualify the PR;
-the actual commands/results belong in its description. This does not complete
-account reconnect/restart (18.4.5), the integrated fault audit (18.4.6), live
-Grappa compatibility or release acceptance.
+the actual commands/results belong in its description. See [account tests](ACCOUNT.md) for
+the additional local reconnect, pressure, restart and installed CLI coverage.
+Live compatibility and release approval remain open.

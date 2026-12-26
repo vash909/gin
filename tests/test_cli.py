@@ -580,6 +580,7 @@ class GinTests(unittest.TestCase):
 
     def test_help(self):
         result = self.run_gin("--help")
+        self.assertIn("gin SERVER USER [-d ROOT] [-a CA_FILE] [-E]", result.stdout)
         self.assertIn("gin init -d ROOT -n NETWORK -c TARGET", result.stdout)
         self.assertIn("REST + Phoenix", result.stdout)
         self.assertIn("Local run has no transport.", result.stdout)

@@ -2,6 +2,11 @@
 .SH NAME
 gin \- initialize local files or connect a selected Grappa window
 .SH SYNOPSIS
+.B gin SERVER USER
+.RB [ \-d " ROOT"]
+.RB [ \-a " CA_FILE"]
+.RB [ \-E ]
+.br
 .B gin \-\-help
 .br
 .B gin \-\-version
@@ -41,6 +46,7 @@ interoperability is unqualified.
 .B gin SERVER USER
 .RB [ \-d " ROOT"]
 .RB [ \-a " CA_FILE"]
+.RB [ \-E ]
 starts the development account owner with a hidden terminal password prompt
 and an in-memory bearer. TLS verification remains mandatory. Network FIFOs
 accept explicit /join, /part and /query controls; admitted window FIFOs also
@@ -50,8 +56,15 @@ lifecycle can suspend/resume input while unrelated windows continue.
 JOIN/PART acceptance is not membership or delivery. Unsupported or malformed
 account FIFO records terminate with exit 1 and a payload-free diagnostic after
 root release. No admitted operation is retried and no outgoing local echo is
-written. New channel projection, topology replacement and account reconnect
-remain unsupported; existing logs and descriptors are preserved on failure.
+written. New channel projection and topology replacement remain unsupported.
+The default account root is ./irc. A trailing
+.B \-E
+requires a nonblocking, read-only FIFO on standard input. EOF requests
+shutdown and input data is an error. Without this option stdin is ignored.
+A peer close can trigger one reconnect outside admission and pending work.
+A restart prompts again. If log identity or length disagrees with its checkpoint,
+preserve both and investigate before continuing. An appended line can outlive
+a failed checkpoint update.
 .SH COMMANDS
 .TP
 .B \-\-help
