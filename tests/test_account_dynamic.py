@@ -133,7 +133,7 @@ class DynamicAccount(unittest.TestCase):
     def fixture(self, mode='observed', operations=(), channels=(), reconnect_mode=None, bound=None):
         explicit = mode.startswith('explicit') or mode in ('heartbeat-query', 'cancel-command', 'fifo-query')
         targets = ['$server', *channels, 'Peer', 'Aaron']
-        if mode in ('lifecycle', 'cold-kicked'):
+        if mode in ('lifecycle', 'cold-kicked', 'snapshot'):
             targets.remove('Aaron')
         runtime_topics = TOPICS[:3] + [NETWORK + '/channel:' + c.lower() for c in channels] + TOPICS[3:]
         boot = dict(BOOT, channels={'one': [{'name': c, 'joined': True, 'source': 'joined'} for c in channels]})
@@ -274,6 +274,9 @@ class DynamicAccount(unittest.TestCase):
                                 assert state['startup_release'].wait(8), 'startup ACK release'
                             send([jr, ref, topic, 'phx_reply', {'status': 'ok',
                                  'response': {'protocol_version': 40} if topic == USER else {}}])
+                            if attempt == 2 and mode == 'snapshot' and topic == NETWORK + '/channel:#old':
+                                send([jr, None, topic, 'event', {'kind': 'joined', 'network': 'one',
+                                      'channel': '#old', 'state': 'joined'}])
                             if attempt == 2 and mode == 'cold-kicked' and topic == USER:
                                 send([jr, None, USER, 'event', {'kind': 'kicked', 'network': 'one',
                                       'channel': '#old', 'state': 'kicked'}])

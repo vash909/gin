@@ -395,6 +395,33 @@ class DynamicFIFO(unittest.TestCase):
             self.assertEqual(state['records'], state['expected'])
             self.assertEqual((root / 'one/@aaron/out').read_bytes(), dynamic.line(10) + dynamic.line(20))
 
+    def test_channel_join_snapshot_is_metadata_only(self):
+        with self.client(channels=('#old',), mode='snapshot') as (root, state, process, until, write):
+            self.assertEqual((root / 'one/#old/out').read_bytes(), dynamic.line(10))
+            self.assertIsNone(process.poll())
+            self.assertEqual(state['records'], state['expected'])
+
+    def test_channel_snapshot_requires_matching_source_and_single_delivery(self):
+        for fault in ('duplicate', 'other-channel', 'other-network', 'state', 'extra'):
+            mode = 'snapshot' if fault == 'duplicate' else 'lifecycle'
+            with self.subTest(fault=fault), self.client(channels=('#old', '#other'), mode=mode) as (root, state, process, until, write):
+                topic = dynamic.NETWORK + '/channel:#old'
+                ref = dict(state['joins'])[topic]
+                row = dict(kind='joined', state='joined', network='one', channel='#old')
+                if fault == 'other-channel':
+                    row['channel'] = '#other'
+                elif fault == 'other-network':
+                    row['network'] = 'two'
+                elif fault == 'state':
+                    row['state'] = 'kicked'
+                elif fault == 'extra':
+                    row['unexpected'] = True
+                state['events'].put_nowait([ref, None, topic, 'event', row])
+                self.assertEqual(process.wait(timeout=5), 1)
+                for target in ('#old', '#other'):
+                    self.assertEqual((root / 'one' / target / 'out').read_bytes(), dynamic.line(10))
+                self.assertEqual(state['operations'], [])
+
     def test_unsupported_topology_and_wrong_lifecycle_source_fail_explicitly(self):
         for kind in ('channels_changed', 'network_detached', 'unknown-channel', 'wrong-source'):
             with self.subTest(kind=kind), self.client(channels=('#old',)) as (root, state, process, until, write):

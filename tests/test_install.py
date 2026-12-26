@@ -32,6 +32,7 @@ with tempfile.TemporaryDirectory(prefix="gin-install-", dir=scratch) as director
     for fixture, cases in (
         ('test_account_cli.py', ['CLI.test_receive']),
         ('test_account_dynamic_fifo.py', [
+            'DynamicFIFO.test_channel_join_snapshot_is_metadata_only',
             'DynamicFIFO.test_account_shell_exchange',
             'DynamicFIFO.test_beta_restart_prefix',
             'DynamicFIFO.test_beta_reconnect_history',

@@ -8,6 +8,31 @@ recovery. An owner-authorized point-19 candidate has narrow live plaintext
 evidence against a deployment reporting Grappa 1.6.4/protocol 63; this is not
 a completed release qualification. See [opt-in smoke and evidence](LIVE_TESTS.md).
 
+## Account workflow observation
+
+On 2026-12-26 an owner-authorized deployment reported Grappa 1.7.0,
+protocol 68, minimum 1. The owner identified the official release. The
+[upstream v1.7.0 tag](https://github.com/vjt/grappa-irc/releases/tag/v1.7.0)
+resolves to `494ebc930a306fe9aaa49c83abcc84eb7a888d32`. This is an
+operator attestation, not a binary measurement. The documentation baseline
+and Gin protocol declaration below remain unchanged.
+
+The deployment sent a cached joined state on a channel subscription.
+After the dispatcher change, the locally staged production CLI authenticated
+with a hidden terminal prompt and loaded the account's existing channels.
+The initial network attachment and channel joins were performed separately
+through the service API. The CLI sent one channel message, opened a query
+through the network FIFO and sent one private message. Both appeared in the
+local logs and the operator confirmed receiving both. No payload, account
+identifier, host, channel name or credential is included in this record.
+
+The first restart returned failure with both messages still on disk.
+A separate read-only diagnostic build completed initial history and a
+same-root restart with both messages present, then exited cleanly.
+The original failure remains unexplained. This evidence does not establish
+reliable restarts, live reconnect after link loss, encrypted messaging or
+general delivery guarantees. See [local checks and remaining gates](ACCOUNT.md).
+
 ## Current status
 
 Gin implements verified connected startup and selected-window plaintext
