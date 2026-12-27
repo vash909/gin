@@ -22,7 +22,11 @@ inspired by [ii](https://tools.suckless.org/ii/). Portable C99 and POSIX.1-2008;
 ordinary files and named pipes instead of another chat UI. Supported target
 platforms are Linux (glibc/musl) and FreeBSD.
 
-**Status: 18.4 development candidate for one selected plaintext window; not a beta.**
+**Status: 18.4 development build. Live account qualification is pending.**
+For the account CLI, start with the [local installation test and shell guide](docs/ACCOUNT.md).
+It covers multiple networks, new plaintext queries, FIFO commands and restart.
+The selected-window interface below uses a separate configuration and credential store.
+
 The executable initializes a private filesystem tree and validates explicit
 CLI/configuration settings. `gin credential-import` explicitly enrolls a bearer
 from a private file; `gin connect` owns verified HTTPS/WSS startup and appends

@@ -36,6 +36,13 @@ and retains its unsubmitted ID without inventing a Native terminal result.
 
 ## Supported lifecycle
 
+Grappa can send a [channel snapshot](PROTOCOL.md) immediately after a
+subscription. Gin treats one matching `joined` snapshot per channel and
+receive epoch as metadata only. The current join reference, network, channel,
+four-field shape and existing joined window must agree. It cannot append to
+the log, resume suspended input or create a new destination. A duplicate,
+missing reference or conflicting state fails closed.
+
 Authenticated, current user-topic lifecycle for an existing joined channel has
 separate effects on output and input. `window_pending`, `window_invited`,
 `join_failed` and `kicked` suspend that channel's parser. A valid `joined`
@@ -117,6 +124,6 @@ exact registration and rebuild closure. `make check-account-dynamic-valgrind`
 runs both fixtures locally with strict errors/leaks and the explicitly private
 instrumented setup profile. No GitHub Valgrind job is added. Current-head
 required compiler/platform/sanitizer CI and the native suite qualify the PR;
-the actual commands/results belong in its description. This does not complete
-account reconnect/restart (18.4.5), the integrated fault audit (18.4.6), live
-Grappa compatibility or release acceptance.
+the actual commands/results belong in its description. See [account tests](ACCOUNT.md) for
+the additional local reconnect, pressure, restart and installed CLI coverage.
+Live compatibility and release approval remain open.

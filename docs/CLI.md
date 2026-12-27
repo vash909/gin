@@ -1,6 +1,6 @@
 # CLI and configuration
 
-## Local commands (unchanged)
+## Choosing an interface
 
 The separate connected `connect`, read-only `connect-check` and private
 `credential-import` commands use a different settings format. See
@@ -22,7 +22,10 @@ and actual operation receipts remain distinct; no outgoing mutation is retried.
 
 The optional trailing `-E` requires a nonblocking stdin pipe read end. EOF requests a cooperative stop. Data on this pipe is an error. Without this option the account owner ignores stdin.
 
-The remainder of this document describes the legacy local commands.
+See the [account workflow](ACCOUNT.md) for a local installation check, examples,
+restart limits and recovery after an interrupted write.
+
+## Local commands (unchanged)
 
 ```text
 gin --help

@@ -23,7 +23,7 @@ enum gin_account_admission_phase {
  * Additive inventory has one conserved 60s admission episode, exact subscription
  * ACKs, resource preparation and focused REST/LIVE recovery. Each completed new
  * QUERY retains its immutable overlap fence; later unique LIVE IDs are not a
- * global dedup set. Anchors never infer live IDs. No automatic reconnect.
+ * global dedup set. Anchors never infer live IDs. One guarded peer-close retry is possible.
  */
 enum gin_account_owner_code {
  GIN_ACCOUNT_OWNER_OK, GIN_ACCOUNT_OWNER_INVALID, GIN_ACCOUNT_OWNER_CLOCK,
