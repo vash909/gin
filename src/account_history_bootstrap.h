@@ -13,6 +13,8 @@
  * unknown-before flag is preserved, including across restart.
  * One monotonic 60s episode, or the owner's existing cold-start deadline.
  * Up to 128 destinations and 16 pages per destination, round robin.
+ * An owner with more than 64 topics takes one LATEST page of up to 100 rows
+ * per destination and admits only REST IDs newer than the existing checkpoint.
  * Conservative preallocation admission includes old + incoming + replacement;
  * LIMIT is incomplete, never eviction. The aggregate budget is 4096 rows/8MiB,
  * or 32768 rows/32MiB for an owner with more than 64 topics. Both admit at most
@@ -21,8 +23,8 @@
  * Initial ID-less/lifecycle records fail closed as UNSUPPORTED; prior output
  * stays committed. Retained destination-scoped pages dedup later live overlap.
  * Output is per drained batch ascending ID, not a complete/atomic server cut.
- * Result drained counts REST-visible drained destinations, not account READY
- * or Native quiescence. Owner stop is checked before each append and success;
+ * Result drained counts destinations that finished their requested REST recovery.
+ * Owner stop is checked before each append and success;
  * a stopped incomplete call retains its already committed output prefix.
  * Caller closes output before receiver, retains quarantined handles and HTTP
  * global state per receiver flags. No CLI/live/FIFO or durability claim.

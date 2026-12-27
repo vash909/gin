@@ -204,9 +204,38 @@ static void owner_deadline(void)
     gin_history_recovery_free(r);
 }
 
+static void recent(void)
+{
+    struct gin_history_recovery *r = NULL;
+    struct gin_history_page *page = NULL, *live;
+    const struct gin_history_page *view;
+    struct gin_history_request request = {GIN_HISTORY_LATEST, 0, 3};
+    struct gin_history_row rows[] = {
+        {43,10,"Net","#room","privmsg","alice","same",NULL,0},
+        {42,10,"Net","#room","privmsg","alice","same",NULL,0},
+        {41,10,"Net","#room","privmsg","alice","same",NULL,0},
+    };
+    const struct gin_history_row *const refs[] = {rows, rows+1, rows+2};
+    CHECK(gin_history_recovery_new(&scope, 42, 3, 100, &r) == GIN_HISTORY_OK);
+    feed(r, GIN_HISTORY_LIVE, 43, 1, "same");
+    live = page_for(&scope, GIN_HISTORY_LIVE, 0, 3, 45, 1, "same");
+    CHECK(gin_history_recovery_live(r, live, 101) == GIN_HISTORY_OK);
+    gin_history_page_free(live);
+    CHECK(gin_history_copy_rows(&scope, refs, 3, GIN_HISTORY_REST, &request, &page) == GIN_HISTORY_OK);
+    CHECK(gin_history_recovery_recent(r, page, 102) == GIN_HISTORY_OK);
+    view = gin_history_recovery_view(r);
+    CHECK(gin_history_page_count(view) == 2);
+    CHECK(gin_history_page_row(view, 0)->id == 43 && gin_history_page_row(view, 1)->id == 45);
+    CHECK(gin_history_recovery_status(r).fetch_after == 43);
+    CHECK(gin_history_recovery_status(r).state == GIN_HISTORY_VISIBLE_DRAINED);
+    CHECK(gin_history_recovery_next(r, 102, &request) == GIN_HISTORY_INVALID);
+    gin_history_page_free(page);
+    gin_history_recovery_free(r);
+}
+
 int main(void) {
     initial(); overlap(); clocks_and_scope(); caps();
-    owner_deadline();
+    owner_deadline(); recent();
 #ifdef GIN_HISTORY_RECOVERY_WHITEBOX
     defensive_rows_and_alloc();
 #endif

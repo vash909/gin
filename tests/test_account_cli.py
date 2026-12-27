@@ -44,7 +44,8 @@ WS = '/socket/websocket?vsn=2.0.0&client_proto=36'
 
 
 def history_path(net, target, page_size):
-    return support.path(net, target).replace('limit=50', f'limit={page_size}')
+    path = support.path(net, target)
+    return path.replace('limit=50&after=0', f'limit={page_size}') if page_size > 50 else path
 
 
 def request_ledger(scopes, page_size=50):
@@ -155,6 +156,10 @@ class CLI(wire.Replan):
                                         send([jr, None, topic, 'event', {'kind': 'message', 'message': row}])
                         i += 1
                     if attempt == 2 and not rejected and discovery_fault != 'history-auth':
+                        if extra_channels:
+                            assert state['final'].wait(30), 'last REST request absent'
+                            send([None, None, channel_topic + CHANNEL, 'event',
+                                  {'kind': 'message', 'message': support.row('one', CHANNEL, 9)}])
                         assert state['challenge'].wait(35 if extra_channels else 12), 'checkpoint challenge absent'
                         # Sent only after the independent parent pins the last
                         # bootstrap checkpoint. Native has no service call
@@ -209,7 +214,9 @@ class CLI(wire.Replan):
                                 value = [] if target == '#aquiet' else [support.row(net, target, 10)]
                                 if target in extra_channels:
                                     value = [{**support.row(net, target, ident), 'kind': 'join', 'body': None}
-                                             for ident in range(1, 49)] + [support.row(net, target, 49)]
+                                             for ident in range(1, 100)] + [support.row(net, target, 100)]
+                                if page_size > 50:
+                                    value.reverse()
                                 if (net, target) == ('two', 'Other'):
                                     state['final'].set()
                                     assert state['release'].wait(8), 'final REST gate absent'
@@ -417,8 +424,10 @@ finally: os.close(fd)
                 return ('[1970-01-01T00:00:00.123Z] ' + ('notice' if target == '$server' else 'privmsg') + ' sender="sender" body="row' + str(ident) + '"\n').encode()
             expected = {n + '/' + ('' if t == '$server' else ('@' + t.lower() if t in ('Peer', 'Other') else t) + '/') + 'out': b'' if t == '#aquiet' else line(t, 10) for n, t in SCOPES if t != CHANNEL}
             expected[CHANNEL_LOG] = line(CHANNEL, 10)
-            expected.update({f'one/{channel}/out': line(channel, 49) for channel in extra_channels})
-            anchors = {f'one/{channel}/out': 49 for channel in extra_channels}
+            if extra_channels:
+                expected[CHANNEL_LOG] += line(CHANNEL, 9)
+            expected.update({f'one/{channel}/out': line(channel, 100) for channel in extra_channels})
+            anchors = {f'one/{channel}/out': 100 for channel in extra_channels}
             try:
                 with self.fixture(slow_boot=slow_boot, extra_channels=extra_channels) as (state, origin, _):
                     root_args = [] if default_root else ['-d', str(root)]
@@ -431,7 +440,8 @@ finally: os.close(fd)
                             self.assertIsNone(proc.poll(), 'password prompt no longer active')
                             self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
                             os.write(master, b'HiddenSentinel\n'); sent = True
-                        if state['final'].is_set() and not state['release'].is_set():
+                        if state['final'].is_set() and not state['release'].is_set() and (
+                                not extra_channels or (root / CHANNEL_LOG).read_bytes() == expected[CHANNEL_LOG]):
                             if backpressure:
                                 self.assertIn(b'plaintext receive tracer', transcript)
                                 fcntl.fcntl(write_fd, fcntl.F_SETFL, original_flags | os.O_NONBLOCK)

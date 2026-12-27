@@ -83,10 +83,11 @@ enum gin_history_code gin_history_recovery_next(struct gin_history_recovery *r,
     r->last_ms = now_ms;
     return GIN_HISTORY_OK;
 }
+enum recovery_input { RECOVERY_AFTER, RECOVERY_LIVE, RECOVERY_RECENT };
 /* Build a sorted borrowed candidate, then replace ownership only after the
  * immutable constructor succeeds. No rejected feed invalidates borrowed views. */
 static enum gin_history_code ingest(struct gin_history_recovery *r,
-    const struct gin_history_page *page, uint64_t now, int live)
+    const struct gin_history_page *page, uint64_t now, enum recovery_input input)
 {
     const struct gin_history_row *refs[GIN_HISTORY_ROWS_MAX + GIN_HISTORY_PAGE_ROWS_MAX];
     const struct gin_history_request *request;
@@ -94,7 +95,7 @@ static enum gin_history_code ingest(struct gin_history_recovery *r,
     struct gin_history_page *replacement = NULL;
     enum gin_history_code code;
     size_t n, old_count, i, j, count = 0;
-    int new_live = 0;
+    int new_live = 0, live = input == RECOVERY_LIVE, recent = input == RECOVERY_RECENT;
     code = available(r, now);
     if (code != GIN_HISTORY_OK) return code;
     if (!page || gin_history_page_source(page) !=
@@ -104,15 +105,17 @@ static enum gin_history_code ingest(struct gin_history_recovery *r,
     n = gin_history_page_count(page);
     if ((live && n != 1) || (!live && n > r->page_limit)) return GIN_HISTORY_INVALID;
     request = gin_history_page_request(page);
-    if (!live && (!request || request->cursor != GIN_HISTORY_AFTER ||
-        request->anchor != r->status.fetch_after || request->limit != r->page_limit))
+    if (!live && (!request || request->cursor != (recent ? GIN_HISTORY_LATEST : GIN_HISTORY_AFTER) ||
+        request->anchor != (recent ? 0 : r->status.fetch_after) || request->limit != r->page_limit ||
+        (recent && r->status.pages)))
         return GIN_HISTORY_INVALID;
     for (i = 0; i < n; i++) {
-        row = gin_history_page_row(page, i);
-        if (!row || row->id <= 0 || (!live && row->id <= r->status.fetch_after) ||
-            (i && row->id <= gin_history_page_row(page, i - 1)->id))
+        row = gin_history_page_row(page, recent ? n - 1 - i : i);
+        if (!row || row->id <= 0 || (input == RECOVERY_AFTER && row->id <= r->status.fetch_after) ||
+            (i && row->id <= gin_history_page_row(page, recent ? n - i : i - 1)->id))
             return GIN_HISTORY_INVALID;
     }
+    if (recent) while (n && gin_history_page_row(page, n - 1)->id <= r->status.fetch_after) n--;
     if (live) {
         new_live = 1;
         for (i = 0; i < r->status.live_rows; i++)
@@ -122,7 +125,7 @@ static enum gin_history_code ingest(struct gin_history_recovery *r,
     i = 0; j = 0;
     while (i < old_count || j < n) {
         const struct gin_history_row *a = gin_history_page_row(r->view, i);
-        const struct gin_history_row *b = gin_history_page_row(page, j);
+        const struct gin_history_row *b = j < n ? gin_history_page_row(page, recent ? n - 1 - j : j) : NULL;
         if (!b || (a && a->id < b->id)) { refs[count++] = a; i++; }
         else if (!a || b->id < a->id) { refs[count++] = b; j++; }
         else {
@@ -154,8 +157,8 @@ static enum gin_history_code ingest(struct gin_history_recovery *r,
         if (new_live) r->live_ids[r->status.live_rows++] = gin_history_page_row(page, 0)->id;
     } else {
         r->status.pages++;
-        if (n) r->status.fetch_after = gin_history_page_row(page, n - 1)->id;
-        if (n < r->page_limit) r->status.state = GIN_HISTORY_VISIBLE_DRAINED;
+        if (n) r->status.fetch_after = gin_history_page_row(page, recent ? 0 : n - 1)->id;
+        if (recent || n < r->page_limit) r->status.state = GIN_HISTORY_VISIBLE_DRAINED;
         else if (r->status.pages == GIN_HISTORY_PAGES_MAX)
             r->status.state = GIN_HISTORY_INCOMPLETE_LIMIT;
     }
@@ -164,12 +167,17 @@ static enum gin_history_code ingest(struct gin_history_recovery *r,
 enum gin_history_code gin_history_recovery_page(struct gin_history_recovery *r,
     const struct gin_history_page *page, uint64_t now_ms)
 {
-    return ingest(r, page, now_ms, 0);
+    return ingest(r, page, now_ms, RECOVERY_AFTER);
+}
+enum gin_history_code gin_history_recovery_recent(struct gin_history_recovery *r,
+    const struct gin_history_page *page, uint64_t now_ms)
+{
+    return ingest(r, page, now_ms, RECOVERY_RECENT);
 }
 enum gin_history_code gin_history_recovery_live(struct gin_history_recovery *r,
     const struct gin_history_page *page, uint64_t now_ms)
 {
-    return ingest(r, page, now_ms, 1);
+    return ingest(r, page, now_ms, RECOVERY_LIVE);
 }
 const struct gin_history_page *gin_history_recovery_view(const struct gin_history_recovery *r)
 {

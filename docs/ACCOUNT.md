@@ -120,8 +120,9 @@ use the same origin and root and authenticate again. Keep the persistent
 
 Gin saves the last confirmed REST ID only after appending the matching row
 from a drained history batch. A higher live ID cannot advance that checkpoint.
-Account plans above 64 WebSocket topics fetch up to 100 rows per history page
-and can stage up to 32,768 rows and 32 MiB across windows during recovery.
+Account plans above 64 WebSocket topics fetch one page of up to 100 recent
+rows per window at startup and reconnect. Gin skips older remote history and
+appends only rows newer than each window's existing checkpoint.
 If you upgrade from a build that left the checkpoint at zero, the first
 catch-up can repeat older messages. Gin preserves the originals.
 

@@ -34,4 +34,7 @@ enum gin_history_code gin_history_copy_rows(const struct gin_history_scope *scop
 enum gin_history_code gin_history_recovery_new_until(const struct gin_history_scope *,
     int64_t anchor, unsigned page_limit, uint64_t now_ms, uint64_t deadline_ms,
     struct gin_history_recovery **out);
+/* Accept one LATEST page, keeping only REST IDs above the initial anchor. */
+enum gin_history_code gin_history_recovery_recent(struct gin_history_recovery *,
+    const struct gin_history_page *, uint64_t now_ms);
 #endif
