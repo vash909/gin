@@ -1,9 +1,127 @@
-# Account CLI and local qualification
+# Account shell guide
 
-Gin runs in the foreground. One process owns the private root for an account.
-Read chat from the window logs. The controlling terminal is for the hidden
-password prompt and diagnostics. Only use plaintext destinations. TLS verifies
-the server, but Gin cannot send or read encrypted queries.
+[Quick start](../README.md#quick-start) · [Routing rules](DYNAMIC_FIFO.md) · [Recovery](#recovery) · [Live results](COMPATIBILITY.md)
+
+## Install for your user
+
+From the repository root with the [build dependencies](DEVELOPMENT.md) available,
+choose a prefix where you can install the executable and manual.
+
+```sh
+make install PREFIX="$HOME/.local"
+export PATH="$HOME/.local/bin:$PATH"
+gin --version
+```
+
+To remove the executable and manual later, run
+`make uninstall PREFIX="$HOME/.local"` from the same source tree.
+Your account directory and logs stay in place.
+
+## Account session
+
+Use a Grappa account with a network already configured. Keep a separate root
+for each account under a private parent. Leave existing selected-window
+credentials and logs in their original root. Gin has no automatic migration.
+
+```sh
+umask 077
+gin https://grappa.example.invalid alice -d "$HOME/gin-account"
+```
+
+Replace both placeholders. Enter your password only at the hidden terminal
+prompt. The bearer stays in memory. Keep this terminal open for diagnostics.
+Stop with Ctrl-C or SIGTERM.
+
+| Option | Use |
+| --- | --- |
+| `-d ROOT` | Choose the private account directory. The default is `./irc`. |
+| `-a CA_FILE` | Supply a private CA certificate for verified TLS. |
+| `-E` | For supervisors only. Supply a nonblocking, read-only FIFO on stdin. EOF requests shutdown. Put this option last. |
+
+## Work from another shell
+
+One process owns the whole root. Each network has an `in` pipe for commands.
+Each conversation has its own `in` pipe and an append-only `out` log.
+List the actual paths before choosing a destination.
+
+```sh
+root="$HOME/gin-account"
+find "$root" -type p -name in -print
+find "$root" -type f -name out -print
+```
+
+For the examples below, substitute your network for `one` and your joined
+channel for `lobby`. See [path encoding](NAMING.md) for case and special characters.
+Use only approved plaintext destinations. Each write below has a real effect.
+Check that Gin is running and the pipe exists before writing. Shell redirection
+can create an ordinary file if the pipe is missing. The `test -p` guard
+checks the path only at that instant. Keep the tree private and stable.
+It cannot tell you whether Gin is reading. Check the foreground terminal
+for errors and avoid concurrent changes to the directory.
+
+```sh
+net="$root/one"
+room="$net/lobby"
+tail -n 20 "$room/out"
+test -p "$room/in" && printf '%s\n' 'Hello from gin!' > "$room/in"
+```
+
+### Start a private conversation
+
+```sh
+test -p "$net/in" && printf '%s\n' '/query Bob' > "$net/in"
+```
+
+Gin waits for the server to list the query, subscribes and loads history
+before processing new input. A path can appear before that finishes.
+For a simple nick like `Bob`, Gin folds ASCII case and adds `@`.
+There is no separate shell readiness signal. Verify the destination in
+Grappa and check the owner terminal before sending. Input can wait while
+history loads. If the write stalls, see [troubleshooting](#troubleshooting).
+
+```sh
+peer="$net/@bob"
+test -p "$peer/in" && printf '%s\n' 'Hello Bob!' > "$peer/in"
+tail -f "$peer/out"
+```
+
+### Control a channel
+
+Write `/join #lobby` or `/part #lobby` to the network pipe, using the same
+`printf` pattern as for `/query`. Window pipes accept these commands too.
+Use PART to leave a known channel and JOIN to request re-entry. PART
+suspends input for that channel. Wait for a confirmed joined state
+before sending again. Other windows can continue. To add a completely
+new channel, stop Gin, join through Grappa, confirm membership there,
+then sign in again so Gin can discover it at startup.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| A writer hangs | Interrupt the writer. Check the owner terminal, the selected pipe and window state. A pipe may have no reader or be full. |
+| A sent line is absent from `out` | Gin writes no local echo. Check the remote outcome before sending again. |
+| Gin stops after a command | Check diagnostics and [allowed commands](CONTROL.md). Malformed input can stop the session. Use `//` for text beginning with a slash. |
+| Root is locked | Look for another owner. Leave `.gin.lock` in place even after shutdown. |
+| Login or TLS fails | Check the Grappa HTTPS origin, hostname, CA file and [protocol requirements](COMPATIBILITY.md). Never disable verification. |
+
+## Recovery
+
+A clean peer close can trigger one guarded reconnect. Pending work, expiry,
+unsupported topology changes and repeated loss can terminate the session.
+Do not automatically resubmit a message with an uncertain result. On restart
+use the same origin and root and authenticate again. Keep the persistent
+`.gin.lock` file. Stop all owners before copying the private tree for diagnosis.
+
+The output append precedes checkpoint publication. A rejected output can leave
+both files unchanged. A rejected checkpoint can leave a longer log and older
+processing evidence. If identity or size differs, preserve the original files
+and investigate. Do not truncate logs, edit checkpoints or loosen permissions.
+An incoming tail can be duplicated. A checkpoint cannot prove delivery.
+
+The [Grappa 1.7.0 observation](COMPATIBILITY.md) includes one unexplained
+restart failure. Preserve the root if this happens. Keep logs, credentials
+and private identifiers out of public reports.
 
 ## Try the installed workflow offline
 
@@ -23,65 +141,6 @@ case opens a query, receives history and live rows, and uses shell redirection
 for SEND, JOIN and PART. The server verifies the request order and bodies.
 Separate cases exercise restart, a peer close and EOF shutdown. No external
 account or Python runtime dependency is needed to run the installed binary.
-
-## Account session
-
-Only use an approved server and account. The following names are placeholders.
-Give each account a fresh root in a trusted private parent. Never point the
-account owner at an existing selected-window store to convert it. There is no
-automatic migration. The account login keeps its bearer in memory.
-
-```sh
-umask 077
-gin https://approved.example.invalid SyntheticUser -d "$HOME/gin-account"
-```
-
-Use `-a /path/to/ca.pem` for a private trust anchor. The default root is
-`./irc`. Enter the password only at the terminal prompt. The trailing `-E`
-option is for supervisors providing a nonblocking read-only FIFO on stdin.
-EOF requests shutdown. An ordinary interactive session should omit it.
-
-From another terminal, substitute an existing network and admitted window.
-These commands have real effects. Use only separately authorized operations.
-
-```sh
-root="$HOME/gin-account"
-tail -f "$root/one/@peer/out"
-# In another shell, after admission
-printf '%s\n' 'hello' > "$HOME/gin-account/one/@peer/in"
-printf '%s\n' '/query Aaron' > "$HOME/gin-account/one/in"
-```
-
-A shell writer can block while there is no reader. A FIFO can exist before
-the destination becomes eligible. Network FIFOs take explicit controls.
-Window FIFOs also take messages and `//` to send a literal leading slash.
-See [routing and lifecycle](DYNAMIC_FIFO.md) for the precise command grammar.
-Do not infer membership, remote receipt or delivery from a successful write.
-Gin does not echo outgoing messages into the log. Malformed commands can
-stop the owner. Stop normally with Ctrl-C or SIGTERM.
-
-## Recovery
-
-A clean peer close can trigger one guarded reconnect. Pending work, expiry,
-unsupported topology changes and repeated loss can terminate the session.
-Do not automatically resubmit a message with an uncertain result. On restart
-use the same origin and root and authenticate again. Keep the persistent
-`.gin.lock` file. Stop all owners before copying the private tree for diagnosis.
-
-The output append precedes checkpoint publication. A rejected output can leave
-both files unchanged. A rejected checkpoint can leave a longer log and older
-processing evidence. If identity or size differs, preserve the original files
-and investigate. Do not truncate logs, edit checkpoints or loosen permissions.
-An incoming tail can be duplicated. A checkpoint cannot prove delivery.
-
-## Evidence still needed for a beta
-
-Local fixtures cover the production CLI and synthetic protocol peers. They
-cannot certify a deployed Grappa revision. The earlier selected-window
-[smoke record](LIVE_TESTS.md) does not qualify this account workflow.
-The [roadmap](../ROADMAP.md) still requires current platform and instrumentation
-results, independent review, authorized live account tests, artifact checks
-and explicit release approval. A development archive carries no release tag.
 
 ## Check a development archive
 

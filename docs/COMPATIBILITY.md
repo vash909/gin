@@ -1,12 +1,12 @@
 # Protocol compatibility and release records
 
-The [verified-WSS native connection API](CONNECT.md) provides root-first
-subscriptions through libcurl >=8.23.0. The [production session owner](SESSION.md)
-composes verified startup and live selected-window plaintext reception in the
-CLI, including FIFO send/control, native liveness and bounded history/restart
-recovery. An owner-authorized point-19 candidate has narrow live plaintext
-evidence against a deployment reporting Grappa 1.6.4/protocol 63; this is not
-a completed release qualification. See [opt-in smoke and evidence](LIVE_TESTS.md).
+| Interface | Observed server | Evidence |
+| --- | --- | --- |
+| [Account session](ACCOUNT.md) | Grappa 1.7.0 · protocol 68 | Channel and private receipt confirmed. One restart failed. |
+| [Selected window](SESSION.md) | Grappa 1.6.4 · protocol 63 | [Earlier smoke tests](LIVE_TESTS.md) covered controls, reconnect and history on a different build. |
+
+These observations apply only to the tested workflows. No Grappa revision
+has completed release qualification. See the [release checklist](../ROADMAP.md).
 
 ## Account workflow observation
 
@@ -35,9 +35,6 @@ general delivery guarantees. See [local checks and remaining gates](ACCOUNT.md).
 
 ## Current status
 
-Gin implements verified connected startup and selected-window plaintext
-reception, not a released full chat client.
-
 - Active documentation baseline: Grappa `87daa4cca9b41fbd6c5f93cb40d6848193f425f9`.
 - Captured upstream protocol: 63; captured upstream server minimum: 1. These
   describe the pinned upstream revision, not the gin declaration.
@@ -45,11 +42,9 @@ reception, not a released full chat client.
   floor: `R=36` for the [receive subset](PROTOCOL.md), including `dm_with`.
   This is not a promise of every feature through 36; native APIs retain explicit
   caller policy.
-- Release-qualified runtime Grappa commits: **none**. Candidate live observations
-  cover a deployment reporting 1.6.4/protocol 63/minimum 1. The owner confirms
-  upstream release `v1.6.4`, resolved to commit
-  `874d804dde0a95e7f1be3ddc7c954989c35311da`; deployment linkage is owner-attested.
-  Required CI/native FreeBSD for this candidate is pending.
+- Earlier selected-window deployment: Grappa 1.6.4/protocol 63/minimum 1.
+  The owner identified upstream release `v1.6.4`, resolved to commit
+  `874d804dde0a95e7f1be3ddc7c954989c35311da`. Deployment linkage is owner-attested.
 - Isolated REST/TLS and account authentication APIs: local HTTP/HTTPS fixtures
   only, including bounded JSON, private credentials and [HTTP discovery with
   gated authentication](DISCOVERY.md) and [owned topology snapshots](TOPOLOGY.md);
@@ -59,10 +54,8 @@ reception, not a released full chat client.
   [CONNECT.md](CONNECT.md). See [authentication scope](AUTH.md).
 - The [connected startup owner](SESSION.md) composes verified HTTPS discovery,
   stored-origin and account-identity checks, `/boot`, and root-first WSS
-  subscriptions and selected-window plaintext projection. The 18.4 development
-  candidate also composes FIFO sending/control, liveness and bounded recovery;
-  candidate integration alone is not supported-platform or release qualification.
-  The separately recorded live evidence is limited to its tested plaintext scope.
+  subscriptions and selected-window plaintext projection. It also handles
+  FIFO sending and controls, liveness and bounded recovery.
 - Isolated [Phoenix v2 TEXT codec](PHOENIX.md): source-derived golden frames,
   explicit-message fragment collection and reply/reference fixtures only;
   stricter local reference/object-payload policies are documented there.

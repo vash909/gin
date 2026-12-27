@@ -1,9 +1,17 @@
 # Roadmap to the first beta
 
-Each numbered item is a small delivery milestone, not a claim of completion.
-Ship changes through a focused PR with tests, documentation and passing required
-CI. Track dependencies and evidence in the PR. The existing filesystem/CLI
-scaffold is a starting point, not completion of the operational milestones.
+## Release status
+
+**Target · `0.1.0-beta.1` · Unreleased**
+
+| Area | Evidence and remaining work |
+| --- | --- |
+| Account workflow | [PR #43](https://github.com/vash909/gin/pull/43) merged as `f279d29`. Its [required CI](https://github.com/vash909/gin/actions/runs/52123116973) passed. See the [installed workflow](docs/ACCOUNT.md). |
+| Live testing | [Grappa 1.7.0 / protocol 68](docs/COMPATIBILITY.md) confirmed channel and private receipt. Investigate the failed restart and verify account recovery after link loss. |
+| Release | Complete platform and compatibility review for the chosen revision, verify the release archive and checksums, and obtain explicit approval before tagging. |
+
+The numbered milestones below define acceptance criteria. For the remaining
+checks, see 19.1–19.3 and 20.1–20.3. Keep evidence tied to the tested revision.
 
 ## First-beta contract
 

@@ -4,12 +4,10 @@
 commands backed by the native authentication, discovery, topology and verified
 WSS APIs. `connect` appends eligible live plaintext records for **only the
 selected network/window**, reads its FIFO and dispatches SEND/JOIN/PART/QUERY.
-This 18.4 development candidate also drives native liveness, bounded reconnect,
-history catch-up and automatic restart checkpoints. Qualification remains pending;
-this is not a beta or a claim that all 18.4 acceptance criteria are complete.
-The old `init`, `check` and local-only `run` retain their behavior and four-key settings format. No existing invocation silently starts
-network access. Tests use synthetic loopback authorities, not a live Grappa
-server; interoperability remains unqualified.
+It also handles heartbeats, bounded reconnect, history catch-up and automatic
+restart checkpoints. For multiple networks and interactive login, use the
+[account workflow](ACCOUNT.md) with a separate root. See [compatibility](COMPATIBILITY.md)
+for live evidence from each workflow.
 
 ## Explicit commands and private enrollment
 
@@ -321,7 +319,7 @@ CLI/settings; exit1 is runtime/unsafe-file/credential/TLS/protocol/route/status/
 input/resource/cleanup failure. Stopping does not automatically logout/PART,
 delete credentials or remove/rename any existing logs.
 
-## Integrated liveness and recovery (18.4 candidate)
+## Integrated liveness and recovery
 
 Native heartbeat and finite owner-driven backoff use the configured lifetime
 retry budget; ordinary traffic and history do not reset it. Eligible native

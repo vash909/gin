@@ -1,16 +1,9 @@
 # Development
 
-The [verified-WSS native connection API](CONNECT.md) provides root-first
-subscriptions through libcurl >=8.23.0. The [production session owner](SESSION.md)
-composes verified startup and live selected-window plaintext reception in the
-CLI. The 18.4 development candidate composes FIFO send/control, native
-liveness and bounded history/restart recovery; qualification remains pending.
-No live Grappa interoperability is claimed.
+[Build and verify](#build-and-verify) · [Installed workflow](ACCOUNT.md) · [CI](#github-workflow) · [Release criteria](../ROADMAP.md)
 
-The [isolated discovery and gated-auth APIs](DISCOVERY.md) are exercised by
-`make check` in every existing compiler/platform lane. Decoder unit tests and
-real native HTTPS fixtures use synthetic policies, not a qualified gin wire
-declaration. No CLI/network-runtime integration is introduced.
+Automated tests run against local fixtures. For the results and limits of
+separate live tests, see [compatibility](COMPATIBILITY.md).
 
 ## Requirements
 
@@ -181,9 +174,8 @@ All `make check` lanes include them. `GIN_LIVENESS_DRIVER` selects a private
 native driver and `GIN_LIVENESS_PREFIX` supplies an instrumentation wrapper;
 Valgrind runs in the optional full local profile. Shims are test-only and do not
 qualify real libcurl/TLS behavior; native fixtures cover that separate boundary.
-Production `connect` composes startup and selected-window plaintext reception.
-It does not yet use the native heartbeat/reconnect policy; live Grappa
-compatibility remains unqualified.
+Production `connect` uses the heartbeat and finite reconnect policy.
+See [session recovery](SESSION.md) for the conditions that stop retries.
 
 ## Owned topology testing
 
@@ -211,7 +203,7 @@ make DESTDIR="$PWD/.build/stage" PREFIX=/usr uninstall
 
 Normal installation can use `PREFIX="$HOME/.local"` without sudo. The manual
 is installed under `share/man/man1`. No service or shell startup integration is
-installed. Running gin or activating future network access is always explicit.
+installed. Installation starts no processes.
 
 ## CLI/configuration scope
 

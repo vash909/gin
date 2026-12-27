@@ -1,12 +1,5 @@
 # Isolated HTTP protocol discovery and gated authentication
 
-The [verified-WSS native connection API](CONNECT.md) provides root-first
-subscriptions through libcurl >=8.23.0. The [production session owner](SESSION.md)
-composes verified startup and live selected-window plaintext reception in the
-CLI. The 18.4 development candidate composes FIFO send/control, native
-liveness and bounded history/restart recovery; qualification remains pending.
-No live Grappa interoperability is claimed.
-
 ## Scope and caller policy
 
 `include/gin_protocol.h`, `src/protocol_parse.c` and `src/protocol.c` implement

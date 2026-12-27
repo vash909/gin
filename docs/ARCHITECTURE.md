@@ -1,13 +1,11 @@
 # Architecture
 
-The [verified-WSS native connection API](CONNECT.md) provides root-first
-subscriptions through libcurl >=8.23.0. The [production session owner](SESSION.md)
-composes verified startup and live selected-window plaintext reception in the
-CLI. The 18.4 development candidate composes FIFO send/control, native
-liveness and bounded history/restart recovery; qualification remains pending.
-No live Grappa interoperability is claimed.
+The [account session](ACCOUNT.md) and [selected-window session](SESSION.md)
+share verified HTTPS and WebSocket transport. Both provide plaintext log
+output, FIFO input and bounded recovery. See [compatibility](COMPATIBILITY.md)
+for the scope of live testing.
 
-The separate account executable now composes
+The account session uses
 [serialized additive query admission](DYNAMIC_ADMISSION.md): stable registry
 slots, subscription ACKs, resource preparation, focused history and guarded
 LIVE handoff. [Dynamic FIFO routing and lifecycle](DYNAMIC_FIFO.md) attach new
@@ -37,17 +35,16 @@ The reviewed contract is pinned to upstream
 Those numbers describe upstream, not implemented gin support. See
 `PROTOCOL.md` for source attribution, request shapes and compatibility gates.[2]
 
-## What exists versus what is intended
+## Runtime boundaries
 
-| Area | Implemented | Intended later |
+| Area | Current behavior | Limit |
 | --- | --- | --- |
-| CLI | Legacy local commands, explicit connected plaintext receive, read-only `connect-check`, private enrollment | Connected FIFO send/control and recovery |
-| Filesystem | Private directories, FIFO/log, persistent root writer lock and runtime descriptor ownership | Remote lifecycle reconciliation |
-| Input | Bounded C reader API, safe existing-FIFO access and fair poll scheduling | Explicit command grammar and sending |
-| Output | Selected-window escaped/timestamped plaintext records, checked append through the held root | Reconnect/history reconciliation |
-| Transport | Native HTTPS/WSS account-bound startup and source-qualified live reception | Connected send/control and recovery integration |
-| Runtime | Separate local reader and one-root connected receive owner with bounded ordered queue | Connected FIFO send, liveness/recovery |
-| Encryption | None | Fail-closed unsupported encrypted operations; separately reviewed future E2EE |
+| [CLI](CLI.md) | Interactive account, selected window or local tools | Each connected workflow needs its own root |
+| [Filesystem](LOCKING.md) | Private directories, pipes and logs under one writer lock | Local cooperative locking |
+| [Input](DYNAMIC_FIFO.md) | Window messages and explicit network controls | A pipe alone cannot establish membership |
+| [Output](RENDER.md) | Checked append of escaped plaintext records | An incoming tail may repeat on restart |
+| [Transport](CONNECT.md) | Verified HTTPS and WSS with bounded recovery | No automatic replay of outgoing operations |
+| [Encryption](PROTOCOL.md) | Reject recognized unsupported encrypted content | No E2EE or general ciphertext detector |
 
 The isolated [REST/TLS API](HTTP.md) is implemented in `src/http.c` /
 `include/gin_http.h`; it is synchronous and must not run inside poll callbacks.
@@ -111,16 +108,10 @@ $HOME/gin/                  directory, 0700
         └── out             ordinary regular file, 0600
 ```
 
-`out` is preserved on repeated initialization and run. Only `gin run` consumes
-`in`: **without it, shell redirection can block waiting for a reader**.
-`tail -f out` has no incoming network events to show. The following is the
-future interface from the proposal, not a runnable messaging demo today:[17]
-
-```sh
-# Future only: an authenticated foreground gin must already be running.
-echo 'Hello from gin!' > "$HOME/gin/azzurra/grappa/in"
-tail -f "$HOME/gin/azzurra/grappa/out"
-```
+Repeated initialization preserves `out`. The local `run` reader cannot send.
+The shell interface proposed in [17] is available through the
+[account workflow](ACCOUNT.md) and [selected-window session](SESSION.md).
+A shell writer can block while no reader owns the FIFO.
 
 ### Naming is a projection, not an IRC parser
 
@@ -234,44 +225,34 @@ numeric ID in a query-window command is not a slug in a REST URL; a local
 `GrappaWeb.GrappaChannel.do_handle_in/3` for guarded numeric query payloads.[13][7]
 
 Filesystem presence is a local projection, not authoritative remote membership.
-Future startup must acquire one writer lock per root, discover state, join the
-user-root topic, and reconcile subscriptions/windows. User-root lifecycle
+Connected startup acquires a writer lock, discovers state and subscribes to
+the user topic before child subscriptions. User-root lifecycle
 updates must be processed even when no per-window subscription exists yet;
 otherwise pending/invited/failed windows disappear. Upstream's
 `push_user_snapshot/2` and `push_window_state_if_known/4` distinguish root
 snapshots from window subscriptions.[7]
 
 A local init/open does not request JOIN. A Phoenix topic join does not request
-IRC JOIN either. Future JOIN/PART commands use the resource actions described
-in `PROTOCOL.md`; successful membership waits for root lifecycle events.
-Query open/close uses the user topic and `query_windows_list` snapshots.
+IRC JOIN either. JOIN/PART use the resource actions described in
+[the protocol guide](PROTOCOL.md). Membership depends on lifecycle events.
+Query admission uses the user topic and `query_windows_list` snapshots.
 There is no invented `parted` event to wait for.[6][7][1]
 
-Closing a remote window should stop relevant subscriptions/input acceptance,
-not erase local logs. A lost transport should leave logs readable and report
-unavailability instead of pretending the user left IRC. Retaining/moving
-closed-window directories, tombstones and restarts need an explicit policy
-before runtime implementation; the initializer currently removes nothing.
+The [account lifecycle](DYNAMIC_FIFO.md) suspends input for a revoked
+channel and preserves its files. Query removal or rebinding can end the
+session. The owner leaves existing logs in place.
 
-### FIFO runtime, log and delivery rules still to implement
+### FIFO input, logs and delivery
 
-- The [bounded input API](INPUT.md) handles local LF records; the
-  [runtime](RUNTIME.md) implements fairness, EOF backoff and signals. Bound future
-  queues, HTTP bodies and JSON depth separately; no transport exists yet.
-- Define an explicit small command grammar separately. Reject unsupported
-  commands; never pass text to a shell or raw IRC path by default. Define the
-  foreground FIFO lifecycle before advertising a running service.
-- Emit escaped terminal-safe text: peer data must not inject ANSI controls,
-  fake new status lines or paths. Distinguish `message.kind` from the outer
-  event kind and present actions without duplicating CTCP wrappers.[1][16]
-- Use the REST message door for ordinary sends. Correlate HTTP acknowledgement
-  and pushed echo/history by server identity; never report a local write or
-  202 as proof a peer received a message.[4]
-- Keep queues bounded and make disconnection/write failures visible. Do not
-  automatically retry uncertain sends and promise exactly-once delivery.
-  Use heartbeat deadlines, backoff and fresh topic joins on reconnect.
-- Fetch `/boot` and `/me` for broad resynchronization, then focused cursor
-  pages; merge live/history overlap without deduplicating equal text.[10][19][4]
+- The [input parser](INPUT.md) reads bounded LF records. The
+  [control grammar](CONTROL.md) accepts JOIN, PART and QUERY.
+- The [renderer](RENDER.md) escapes untrusted data and distinguishes message
+  kinds from outer events.[1][16]
+- [Plain sends](SEND.md) use REST. Neither a FIFO write nor HTTP acceptance
+  proves recipient delivery.[4]
+- [Liveness](LIVENESS.md) uses heartbeat deadlines. [History](HISTORY.md)
+  reconciles overlap by identity, so equal text can represent distinct
+  messages.[10][19][4]
 
 ## Security and deferred encrypted conversations
 
@@ -281,13 +262,9 @@ URLs or logs. Phoenix auth uses a base64url bearer subprotocol, separate from
 public `client_proto` and serializer `vsn` query parameters. Source:
 `GrappaWeb.UserSocket.extract_token/1` and reference `ws_upgrade_request()`.[11][16]
 
-Encrypted queries are **unsupported**, not an excuse for a downgrade. The
-future dispatcher must carry explicit conversation mode and reject every
-unsupported encrypted send/action/history request before it can reach a plain
-message, NOTICE, CTCP or raw-command adapter. Never label ciphertext plaintext,
-acknowledge encrypted queue entries as successfully consumed without a defined
-policy, or create plaintext logs implicitly. The scaffold has no detector,
-crypto store or encrypted endpoint consumer yet.
+Encrypted queries are unsupported. Gin rejects recognized encrypted modes
+and reserved content. Use only destinations known to be plaintext. The
+client cannot detect arbitrary ciphertext or attest to server policy.
 
 Future E2EE is a separate design and review, not a flag on TLS or the existing
 FIFO. Upstream `Grappa.Session.Wire.e2e_message/3` and the protocol's per-device
@@ -298,13 +275,10 @@ work isolated from the dependency-free filesystem scaffold.[21][2]
 
 ## Verification and drift policy
 
-Scaffold tests can verify CLI exit behavior, mapping, file types/modes,
-unsafe-object rejection and preserved logs without credentials or a server.
-They cannot establish Grappa interoperability. Future adapter tests need
-pinned golden frames, malformed/unknown payloads, rejection statuses, heartbeat
-loss, reconnect gaps, duplicate echoes and encrypted-query negative cases.
-Live tests must be opt-in against a declared upstream revision and never use
-public production credentials in CI.
+The [local suites](DEVELOPMENT.md) exercise CLI behavior, filesystem safety,
+protocol fixtures and recovery without contacting a live server. Record
+[authorized observations](COMPATIBILITY.md) separately by workflow and
+revision. Never use live credentials in CI.
 
 Before claiming a supported release, review `Grappa.Protocol`, the client
 contract, controllers and channel callbacks at a new explicit SHA; update

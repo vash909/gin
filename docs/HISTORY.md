@@ -1,9 +1,8 @@
 # History and bounded gap recovery
 
-The native API in `include/gin_history.h` is composed by `gin connect` in the
-18.4 development candidate; qualification remains pending. `gin run` remains
-local-only. Neither composition nor the pure planner establishes live Grappa
-qualification, E2EE support or a delivery receipt. Native API callers still own
+`gin connect` uses `include/gin_history.h` for bounded recovery.
+See [session ownership](SESSION.md) and [account recovery](ACCOUNT.md#recovery)
+for the two workflows. `gin run` remains local-only. Native API callers still own
 credentials, topology, subscription identity, HTTP lifecycle and one held root.
 
 ## Source contract and supported subset
