@@ -25,23 +25,49 @@ import test_account_history_bootstrap as support
 from ws_fixture_frames import server_frame, take_client_frame
 from pty_test_support import PtyProcess, drain_pty
 ROOT = Path(__file__).resolve().parents[1]
-BOOT = {'networks': [{'id': 1, 'slug': 'one', 'nick': 'Own1'}, {'id': 2, 'slug': 'two', 'nick': 'Own2'}], 'channels': {'one': [{'name': '#aquiet', 'joined': True, 'source': 'joined'}, {'name': '#old1', 'joined': True, 'source': 'joined'}], 'two': [{'name': '#old2', 'joined': True, 'source': 'joined'}]}, 'heads': {}}
+CHANNEL = '#old/one/'
+CHANNEL_LOG = 'one/#old%2Fone%2F/out'
+SCOPES = [(net, CHANNEL if target == '#old1' else target) for net, target in support.SCOPES]
+TOPICS = [topic.replace('/channel:#old1', '/channel:' + CHANNEL) for topic in support.TOPICS]
+BOOT = {
+    'networks': [{'id': 1, 'slug': 'one', 'nick': 'Own1'}, {'id': 2, 'slug': 'two', 'nick': 'Own2'}],
+    'channels': {
+        'one': [{'name': '#aquiet', 'joined': True, 'source': 'joined'},
+                {'name': CHANNEL, 'joined': True, 'source': 'autojoin'},
+                {'name': '#pending', 'joined': False, 'source': 'autojoin'}],
+        'two': [{'name': '#old2', 'joined': True, 'source': 'joined'}],
+    },
+    'heads': {},
+}
 QUERIES = {'kind': 'query_windows_list', 'windows': {'1': [{'network_id': 1, 'target_nick': 'Peer', 'opened_at': 'opaque'}], '2': [{'network_id': 2, 'target_nick': 'Other', 'opened_at': 'opaque'}]}}
 WS = '/socket/websocket?vsn=2.0.0&client_proto=36'
-# Independently fixed admission budget and complete expected request sequence.
-EXPECTED = [('GET', '/api/config'), ('POST', '/auth/login')] + [('GET', p) for p in ['/api/config', '/me', '/boot', '/api/config', '/me', WS, '/api/config', '/me', WS]]
-for net, target in support.SCOPES:
-    EXPECTED.extend([('GET', '/api/config'), ('GET', '/me'), ('GET', support.path(net, target))])
+
+
+def request_ledger(scopes):
+    expected = [('GET', '/api/config'), ('POST', '/auth/login')]
+    expected.extend(('GET', p) for p in ['/api/config', '/me', '/boot', '/api/config', '/me', WS, '/api/config', '/me', WS])
+    for net, target in scopes:
+        expected.extend([('GET', '/api/config'), ('GET', '/me'), ('GET', support.path(net, target))])
+    return expected
+
+
+EXPECTED = request_ledger(SCOPES)
 
 class CLI(wire.Replan):
     @contextlib.contextmanager
-    def fixture(self):
+    def fixture(self, discovery_fault=None, slow_boot=False, extra_channels=()):
+        scopes = SCOPES[:3] + [('one', channel) for channel in extra_channels] + SCOPES[3:]
+        channel_topic = 'grappa:user:Alice/network:one/channel:'
+        topics = TOPICS[:6] + [channel_topic + channel for channel in extra_channels] + TOPICS[6:]
+        boot = {**BOOT, 'channels': {**BOOT['channels'], 'one': BOOT['channels']['one'] + [
+            {'name': channel, 'joined': True, 'source': 'joined'} for channel in extra_channels]}}
+        expected = request_ledger(scopes)
         listener = socket.socket()
         listener.bind(('127.0.0.1', 0)); listener.listen(36); listener.settimeout(.05)
         ctx = self.tls(); stop = threading.Event(); late = threading.Event()
         state = {'records': [], 'joins': [], 'errors': [], 'workers': [], 'eof': [], 'late': late, 'active': 0, 'ws': 0,
                  'final': threading.Event(), 'release': threading.Event(),
-                 'challenge': threading.Event(), 'controls': []}
+                 'challenge': threading.Event(), 'controls': [], 'expected': expected, 'topics': topics}
         def worker(raw):
             c = None; attempt = 0
             try:
@@ -57,10 +83,13 @@ class CLI(wire.Replan):
                     block = c.recv(4096); assert block; body += block
                 assert len(body) == size
                 state['records'].append((method, path))
-                assert state['records'] == EXPECTED[:len(state['records'])], 'unexpected request ledger'
+                assert state['records'] == expected[:len(state['records'])], 'unexpected request ledger'
                 if path == WS:
                     assert method == 'GET' and not body and 'Authorization' not in headers
                     assert headers['Sec-WebSocket-Protocol'] == 'phoenix,base64url.bearer.phx.' + base64.b64encode(wire.TOKEN.encode()).decode().rstrip('=')
+                    if discovery_fault == 'upgrade' or (discovery_fault == 'session-upgrade' and state['ws'] == 1):
+                        c.sendall(b'HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+                        return
                     state['ws'] += 1; attempt = state['ws']; state['active'] += 1
                     assert state['active'] == 1
                     if attempt == 2: assert state['eof'] == [1], 'discovery socket not closed'
@@ -69,31 +98,43 @@ class CLI(wire.Replan):
                     buf = bytearray()
                     def send(frame):
                         c.sendall(server_frame(json.dumps(frame).encode()))
-                    for i, topic in enumerate(support.TOPICS[:1] if attempt == 1 else support.TOPICS):
+                    for i, topic in enumerate(topics[:1] if attempt == 1 else topics):
                         while True:
                             frame = take_client_frame(buf)
                             if frame is not None: break
                             block = c.recv(16384); assert block, 'join EOF'; buf.extend(block)
                         assert frame[0] == 1 and frame[1]
                         jr, ref, got, event, value = json.loads(frame[2])
-                        assert jr == ref and got == topic and event == 'phx_join' and value == {}
+                        assert jr == ref and got == topic and event == 'phx_join' and value == {}, 'unexpected topic join'
                         state['joins'].append(got)
                         reply = [jr, ref, topic, 'phx_reply', {'status': 'ok', 'response': {'protocol_version': 40} if i == 0 else {}}]
                         if attempt == 1:
-                            c.sendall(server_frame(json.dumps(reply).encode()) + server_frame(json.dumps([jr, None, topic, 'event', QUERIES]).encode()))
-                        else: send(reply)
+                            queries = {'kind': 'query_windows_list', 'windows': ['PrivateResponseSentinel']} if discovery_fault == 'queries' else QUERIES
+                            c.sendall(server_frame(json.dumps(reply).encode()) + server_frame(json.dumps([jr, None, topic, 'event', queries]).encode()))
+                        else:
+                            if extra_channels and topic == channel_topic + CHANNEL and stop.wait(3.25):
+                                return
+                            c.sendall(server_frame(json.dumps(reply).encode()))
+                            if extra_channels and '/channel:#' in topic:
+                                network, channel = topic.split('/network:', 1)[1].split('/channel:', 1)
+                                snapshot = {'network': network, 'channel': channel}
+                                for event in ({'kind': 'topic_changed', 'topic': {}},
+                                              {'kind': 'channel_modes_changed', 'modes': {}},
+                                              {'kind': 'members_seeded', 'members': []},
+                                              {'kind': 'joined', 'state': 'joined'}):
+                                    send([jr, None, topic, 'event', {**snapshot, **event}])
                     if attempt == 2:
-                        assert state['challenge'].wait(12), 'checkpoint challenge absent'
+                        assert state['challenge'].wait(35 if extra_channels else 12), 'checkpoint challenge absent'
                         # Sent only after the independent parent pins the last
                         # bootstrap checkpoint. Native has no service call
                         # between that append and the owner's steady loop.
-                        send([None, None, support.TOPICS[6], 'event', {'kind': 'message', 'message': support.row('one', '#old1', 35)}])
+                        send([None, None, channel_topic + CHANNEL, 'event', {'kind': 'message', 'message': support.row('one', CHANNEL, 35)}])
                         state['controls'].append(('fresh-live', 35))
                         assert late.wait(4), 'client marker receipt absent'
                         # Teardown sets stop only after reaping the client.
                         # Do not emit a later record to that cancelled child.
                         if not stop.is_set():
-                            send([None, None, support.TOPICS[6], 'event', {'kind': 'message', 'message': support.row('one', '#old1', 40)}])
+                            send([None, None, channel_topic + CHANNEL, 'event', {'kind': 'message', 'message': support.row('one', CHANNEL, 40)}])
                             state['controls'].append(('late-live', 40))
                     while True:
                         frame = take_client_frame(buf)
@@ -123,9 +164,12 @@ class CLI(wire.Replan):
                         else:
                             assert headers['Authorization'] == 'Bearer ' + wire.TOKEN
                             if path == '/me': value = wire.ME
-                            elif path == '/boot': value = BOOT
+                            elif path == '/boot':
+                                if slow_boot and stop.wait(3.25):
+                                    return
+                                value = {'private': 'PrivateResponseSentinel'} if discovery_fault == 'boot' else boot
                             else:
-                                matches = [(n, t) for n, t in support.SCOPES if support.path(n, t) == path]
+                                matches = [(n, t) for n, t in scopes if support.path(n, t) == path]
                                 assert len(matches) == 1
                                 net, target = matches[0]
                                 value = [] if target == '#aquiet' else [support.row(net, target, 10)]
@@ -145,7 +189,7 @@ class CLI(wire.Replan):
                 while not stop.is_set():
                     try: raw, _ = listener.accept()
                     except socket.timeout: continue
-                    if len(state['workers']) >= 36:
+                    if len(state['workers']) >= len(expected):
                         raw.close(); raise AssertionError('request admission cap')
                     thread = threading.Thread(target=worker, args=(raw,)); state['workers'].append(thread); thread.start()
             except BaseException as exc: state['errors'].append(repr(exc))
@@ -157,6 +201,45 @@ class CLI(wire.Replan):
             for worker_thread in state['workers']:
                 worker_thread.join(max(0, end - time.monotonic())); assert not worker_thread.is_alive(), 'worker leak'
             assert not state['errors'], state['errors']
+
+    def test_discovery_diagnostics(self):
+        binary = os.environ.get('GIN_ACCOUNT_CLI_BINARY', str(ROOT / '.build/gin'))
+        cases = (('boot', 5, b'HTTPS topology: malformed-topology'),
+                 ('upgrade', 8, b'WebSocket setup: handshake'),
+                 ('queries', 8, b'WebSocket query inventory: malformed-topology'),
+                 ('session-upgrade', 11, b'WebSocket startup: handshake'))
+        for fault, request_count, diagnostic in cases:
+            with self.subTest(fault=fault), self.fixture(fault) as (state, origin, _), \
+                    tempfile.TemporaryDirectory(prefix='gin-discovery-', dir=os.environ.get('TMPDIR') or str(ROOT / '.build')) as tmp:
+                master, slave = pty.openpty()
+                try:
+                    proc = PtyProcess([binary, origin, 'SyntheticUser', '-d', str(Path(tmp) / 'irc'),
+                                       '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp)
+                    try:
+                        transcript = b''
+                        end = time.monotonic() + 5
+                        while b'Password: ' not in transcript and time.monotonic() < end:
+                            if select.select([master], [], [], .05)[0]:
+                                transcript += os.read(master, 16384)
+                        self.assertIn(b'Password: ', transcript)
+                        self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+                        os.write(master, b'HiddenSentinel\n')
+                        self.assertEqual(proc.wait(timeout=5), 1)
+                        transcript = drain_pty(master, transcript, time.monotonic() + 1)
+                    finally:
+                        proc.close()
+                    self.assertEqual(state['records'], EXPECTED[:request_count])
+                    if fault == 'session-upgrade':
+                        self.assertTrue(self.lock_available(Path(tmp) / 'irc'))
+                        notice = b'gin: plaintext receive tracer; channel and known-open query FIFO sending enabled; encrypted content unsupported\r\n'
+                        expected = notice + b'gin: account connection failed (' + diagnostic + b')\r\n'
+                    else:
+                        self.assertEqual(list(Path(tmp).iterdir()), [])
+                        expected = b'gin: account discovery failed (' + diagnostic + b')\r\n'
+                    self.assertEqual(transcript, b'Password: ' + expected)
+                finally:
+                    os.close(master)
+                    os.close(slave)
 
     def test_prompt_cancellation(self):
         binary = os.environ.get('GIN_ACCOUNT_CLI_BINARY', str(ROOT / '.build/gin'))
@@ -247,7 +330,7 @@ finally: os.close(fd)
         self.run_receive(True)
 
     def test_receive(self):
-        self.run_receive(False)
+        self.run_receive(False, slow_boot=True, extra_channels=tuple(f'#bulk{i:02}' for i in range(64)))
 
     def test_default_root(self):
         self.run_receive(False, default_root=True)
@@ -281,7 +364,7 @@ finally: os.close(fd)
             self.assertEqual(state['joins'], [])
             print('PASS invalid grammar cases=' + str(len(cases)) + ' no-prompt no-files no-HTTP')
 
-    def run_receive(self, backpressure, default_root=False):
+    def run_receive(self, backpressure, default_root=False, slow_boot=False, extra_channels=()):
         binary = os.environ.get('GIN_ACCOUNT_CLI_BINARY', str(ROOT / '.build/gin'))
         with tempfile.TemporaryDirectory(prefix='gin-cli-', dir=os.environ.get('TMPDIR') or str(ROOT / '.build')) as tmp:
             root = Path(tmp) / 'irc'; master, slave = pty.openpty(); before = termios.tcgetattr(slave)
@@ -291,12 +374,14 @@ finally: os.close(fd)
             saturated = False; challenged = False; challenge_end = 0.0
             def line(target, ident):
                 return ('[1970-01-01T00:00:00.123Z] ' + ('notice' if target == '$server' else 'privmsg') + ' sender="sender" body="row' + str(ident) + '"\n').encode()
-            expected = {n + '/' + ('' if t == '$server' else ('@' + t.lower() if t in ('Peer', 'Other') else t) + '/') + 'out': b'' if t == '#aquiet' else line(t, 10) for n, t in support.SCOPES}
+            expected = {n + '/' + ('' if t == '$server' else ('@' + t.lower() if t in ('Peer', 'Other') else t) + '/') + 'out': b'' if t == '#aquiet' else line(t, 10) for n, t in SCOPES if t != CHANNEL}
+            expected[CHANNEL_LOG] = line(CHANNEL, 10)
+            expected.update({f'one/{channel}/out': line(channel, 10) for channel in extra_channels})
             try:
-                with self.fixture() as (state, origin, _):
+                with self.fixture(slow_boot=slow_boot, extra_channels=extra_channels) as (state, origin, _):
                     root_args = [] if default_root else ['-d', str(root)]
                     proc = PtyProcess([binary, origin, 'SyntheticUser', *root_args, '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp, stderr=write_fd if backpressure else slave)
-                    end = time.monotonic() + 12; completed = False; live = False
+                    end = time.monotonic() + (35 if extra_channels else 12); completed = False; live = False
                     while time.monotonic() < end:
                         if select.select([master], [], [], .02)[0]: transcript += os.read(master, 16384)
                         if backpressure and not saturated and select.select([read_fd], [], [], 0)[0]: transcript += os.read(read_fd, 16384)
@@ -321,22 +406,30 @@ finally: os.close(fd)
                             state['release'].set()
                         if not challenged and self.checkpoint_barrier(root, expected, origin):
                             self.assertFalse(self.lock_available(root), 'owner lost root lease')
-                            print('OBSERVED six safe checkpoints, seven exact outputs, root held; fresh LIVE35 armed', flush=True)
+                            print(f'OBSERVED {len(expected)} exact outputs and their checkpoints; root held and fresh LIVE35 armed', flush=True)
                             challenged = True; challenge_end = time.monotonic() + 1.5
                             state['challenge'].set()
                         if challenged and not completed:
-                            if (root / 'one/#old1/out').read_bytes() == expected['one/#old1/out'] + line('#old1', 35):
+                            if (root / CHANNEL_LOG).read_bytes() == expected[CHANNEL_LOG] + line(CHANNEL, 35):
                                 completed = True; state['late'].set()
                             elif time.monotonic() >= challenge_end:
                                 self.assertFalse(self.lock_available(root), 'root unexpectedly released')
                                 print(('BACKPRESSURE RED' if backpressure else 'HEALTHY CONTROL FAILED') + ': root held, fresh LIVE35 not received', flush=True)
                                 proc.kill(); proc.wait(timeout=2)
                                 self.fail('post-checkpoint Native service blocked: no fresh LIVE35 append while root held')
-                        if completed and (root / 'one/#old1/out').read_bytes() == expected['one/#old1/out'] + line('#old1', 35) + line('#old1', 40):
+                        if completed and (root / CHANNEL_LOG).read_bytes() == expected[CHANNEL_LOG] + line(CHANNEL, 35) + line(CHANNEL, 40):
                             live = True; proc.send_signal(signal.SIGTERM); break
                         if proc.poll() is not None: break
                     if proc.poll() is None and not live: self.fail('outer deadline before complete receive tracer')
                     proc.wait(timeout=3)
+                    if proc.returncode and not backpressure:
+                        transcript = drain_pty(master, transcript, end, cap=262144)
+                        for diagnostic in (b'HTTPS topology: timeout', b'HTTPS topology: malformed-topology',
+                                           b'WebSocket setup: timeout', b'account window planning failed',
+                                           b'WebSocket startup: limit', b'WebSocket startup: timeout'):
+                            if diagnostic in transcript:
+                                self.fail('production startup failed: ' + diagnostic.decode())
+                        self.fail('production owner exited before completing receive')
                     self.assertTrue(self.lock_available(root), 'root lease retained after stop before stderr drain')
                     self.assertEqual(fcntl.fcntl(write_fd, fcntl.F_GETFL), original_flags)
                     if backpressure:
@@ -346,22 +439,22 @@ finally: os.close(fd)
                     self.assertTrue(sent, f'missing hidden prompt; actual production CLI exit={proc.returncode}')
                     self.assertEqual(proc.returncode, 0, 'production owner failed')
                     self.assertTrue(completed and live)
-                self.assertEqual(state['records'], EXPECTED)
+                self.assertEqual(state['records'], state['expected'])
                 self.assertEqual(state['eof'], [1, 2]); self.assertEqual(state['active'], 0)
-                self.assertEqual(state['joins'], support.TOPICS[:1] + support.TOPICS)
+                self.assertEqual(state['joins'], state['topics'][:1] + state['topics'])
                 self.assertEqual(state['controls'], [('fresh-live', 35), ('late-live', 40)])
                 self.assertEqual(termios.tcgetattr(slave), before)
                 for secret in (b'HiddenSentinel', wire.TOKEN.encode(), b'SyntheticUser', b'row10', b'row35', b'row40', b'sender'):
                     self.assertNotIn(secret, transcript)
                 self.assertFalse((root / '.gin.credentials').exists())
-                expected['one/#old1/out'] += line('#old1', 35) + line('#old1', 40)
+                expected[CHANNEL_LOG] += line(CHANNEL, 35) + line(CHANNEL, 40)
                 self.assertEqual({str(p.relative_to(root)): p.read_bytes() for p in root.rglob('out')}, expected)
                 self.assertTrue(self.checkpoint_barrier(root, expected, origin))
                 for p in root.rglob('*'):
                     st = p.lstat(); self.assertEqual(stat.S_IMODE(st.st_mode), 0o700 if stat.S_ISDIR(st.st_mode) else 0o600)
                     if stat.S_ISREG(st.st_mode):
                         self.assertNotIn(wire.TOKEN.encode(), p.read_bytes()); self.assertNotIn(b'HiddenSentinel', p.read_bytes())
-                print('PASS actual CLI PTY TLS loginPOST=1 GET=31 WSS=2 joins=1+12 destinations=7 lateLIVE=40 orderlySIGTERM=0 strict-ledger-clean')
+                print(f'PASS actual CLI PTY TLS loginPOST=1 GET={len(state["records"]) - 1} WSS=2 joins=1+{len(state["topics"])} destinations={len(expected)} lateLIVE=40 orderlySIGTERM=0 strict-ledger-clean')
             finally:
                 if proc is not None:
                     if proc.poll() is None: proc.kill()

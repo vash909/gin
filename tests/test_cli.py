@@ -36,7 +36,7 @@ class GinTests(unittest.TestCase):
 
     def test_unsafe_names_are_rejected_before_mutation(self):
         for field, values in (("network", ["", ".", "..", "../escape", "a/b", "a b", "a\nb", "a.b", "x" * 256]),
-                              ("target", ["", "#", ".", "..", "#.", "#..", "../escape", "#a/b", "a b", "a\nb", "a\rb", "a\tb", "a\x7fb", "#" + "x" * 256])):
+                              ("target", ["", "#", ".", "..", "#.", "#..", "../escape", "#a/../b", "a b", "a\nb", "a\rb", "a\tb", "a\x7fb", "#" + "x" * 256])):
             for value in values:
                 with self.subTest(field=field, value=value):
                     self.init(**{field: value}, ok=False)
@@ -271,7 +271,7 @@ class GinTests(unittest.TestCase):
             for root, network, target in (("", "net", "#ok"),
                                           ("new/../root", "net", "#ok"),
                                           ("root", "bad/name", "#ok"),
-                                          ("root", "net", "#bad/name"),
+                                          ("root", "net", "#bad/../name"),
                                           ("root\x01", "net", "#ok"),
                                           ("x" * 4096, "net", "#ok"),
                                           ("root", "net", "#" + "x" * 256)):

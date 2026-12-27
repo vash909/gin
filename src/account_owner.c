@@ -30,10 +30,10 @@ struct owner {
  size_t query_network;
  size_t query_window;
  uint64_t query_command_id,query_deadline;
- struct gin_account_history_handoff *handoffs[64];
- struct gin_account_history_one_input contexts[64];
- unsigned char ready[64];
- unsigned char suspended[64];
+ struct gin_account_history_handoff *handoffs[GIN_CONNECT_TOPICS_MAX];
+ struct gin_account_history_one_input contexts[GIN_CONNECT_TOPICS_MAX];
+ unsigned char ready[GIN_CONNECT_TOPICS_MAX];
+ unsigned char suspended[GIN_CONNECT_TOPICS_MAX];
  size_t active_window;
  size_t retained_bytes, retained_rows;
  struct {size_t window;struct gin_history_page *page;} captured[GIN_HISTORY_LIVE_ROWS_MAX];
@@ -445,7 +445,7 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
  struct gin_connect_settings settings;
  const struct gin_liveness_settings heartbeat={30000u,10000u,1000u,30000u,1};
  struct gin_account_destination destinations[GIN_CONNECT_TOPICS_MAX];
- struct gin_input parsers[64];
+ struct gin_input parsers[GIN_CONNECT_TOPICS_MAX];
  unsigned wait=0;size_t nc,wc,i,j,count=0,sweep,input_cursor=0;
  int reconnected = 0;
  uint64_t query_pending=0;
@@ -670,7 +670,7 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
   gin_account_receive_close(receiver);
   query_take(receiver,fifo,&query_pending);
  }
- for(i=0;i<64;i++) gin_account_history_handoff_free(o.handoffs[i]);
+ for(i=0;i<GIN_CONNECT_TOPICS_MAX;i++) gin_account_history_handoff_free(o.handoffs[i]);
  for(i=0;i<o.captured_count;i++) gin_history_page_free(o.captured[i].page);
  if(output && gin_account_output_close(&output)) o.result.cleanup_failed=1;
  gin_account_dispatch_free(dispatcher);

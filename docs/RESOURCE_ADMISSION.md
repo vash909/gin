@@ -8,7 +8,7 @@ are never repaired or truncated to make admission succeed.
 
 | Acceptance boundary | Offline evidence |
 | --- | --- |
-| Capacity | `test_account_output_hot --capacity` admits 60 real queries and checkpoints on one network up to 64 registry topics; the next proposal is rejected without changing old output/checkpoint progress or the lease. Unreachable private array limits are not represented as public capacity. |
+| Capacity | `test_account_output_hot --capacity` admits 124 real queries and checkpoints on one network up to 128 registry topics. The next proposal is rejected without changing old output/checkpoint progress or the lease. |
 | Unsafe identity and paths | Existing root hot-fault tests check identity changes, initial-stat failure and lock aliases; FS hot-fault sweeps cover ownership, modes, symlinks/hardlinks and replacement. Output `--fault=2` rejects changed root identity without publishing a new entry. |
 | Partial preparation | Existing FS syscall sweeps retain safe partial paths and preserve old bytes, inode identities and descriptors. Sinks `missing`, `mismatch`, `symlink`, `postpair` and `taint` cases reject admission and forbid retry. |
 | Failed output publication | Output `--fault=1` rejects malformed checkpoint bytes; `--fault=3` fails the post-checkpoint output stat; `--fault=4` also injects checkpoint-close failure. `--fault=5` independently propagates a typed checked-open cleanup failure (facade), backed by the actual checkpoint fault unit. Old output bytes, descriptor/inode/offset, checkpoint object and processing anchor remain unchanged, the new entry stays unpublished and admission becomes sticky-failed. |

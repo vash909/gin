@@ -87,7 +87,7 @@ class Replan(unittest.TestCase):
       if mode=='inventory_malformed': payload['windows']={'1':42}
       if mode=='inventory_encrypted': payload['body']='\x01E2Ebad'
       if mode=='inventory_unknown_network': payload['windows']={'999':[{'network_id':999,'target_nick':'Peer','opened_at':'opaque'}]}
-      if mode=='inventory_cap': payload['windows']={'1':[{'network_id':1,'target_nick':f'Peer{x}','opened_at':'opaque'} for x in range(64)]}
+      if mode=='inventory_cap': payload['windows']={'1':[{'network_id':1,'target_nick':f'Peer{x}','opened_at':'opaque'} for x in range(128)]}
       send(c,[None,None,plan[1 if mode=='inventory_wrong_source' else 0],'other' if mode=='inventory_wrong_event' else 'event',payload])
      if mode.startswith('wrong_event_') or mode in ('query_same','query_changed','nick_same','nick_changed'):
       payload={'kind':'query_windows_list','windows':{'1':[{'network_id':1,'target_nick':'Peer','opened_at':'opaque'}]}}

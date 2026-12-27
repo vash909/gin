@@ -42,7 +42,7 @@ int main(void)
  CHECK(s->topics[3].status.topic==s->topics[3].text && s->topics[3].status.join_ref==s->topics[3].ref);
  CHECK(s->outbound.data && s->topics[3].status.state==GIN_CONNECT_TOPIC_PENDING);
  gin_phoenix_bytes_free(&s->outbound);s->state=GIN_CONNECT_READY;s->topics[3].status.state=GIN_CONNECT_TOPIC_JOINED;
- s->count=64;out=999;memcpy(before,s,sizeof(*s));
+ s->count=GIN_CONNECT_TOPICS_MAX;out=999;memcpy(before,s,sizeof(*s));
  CHECK(submit(s,"Net","OWN",&out)==GIN_CONNECT_OK && out==2 && !memcmp(before,s,sizeof(*s)));
  out=999;CHECK(submit(s,"Net","Another",&out)==GIN_CONNECT_LIMIT && out==999 && !memcmp(before,s,sizeof(*s)));
  s->count=4;gin_connect_close(s);CHECK(submit(s,"Net","Peer",&out)==GIN_CONNECT_INVALID);gin_connect_free(s);

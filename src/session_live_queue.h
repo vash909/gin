@@ -9,7 +9,9 @@
 #define GIN_LIVE_SOURCES_MAX 4u
 /* Private account capacity ceiling; must match the trusted owner's actual
  * Native topic plan ceiling. This is capacity, not authentication. */
-#define GIN_LIVE_ACCOUNT_SOURCES_MAX 64u
+#define GIN_LIVE_ACCOUNT_SOURCES_MAX 128u
+/* Grappa can send topic, modes, members and joined state per subscription. */
+#define GIN_LIVE_ACCOUNT_ROWS_MAX (4u * GIN_LIVE_ACCOUNT_SOURCES_MAX + GIN_LIVE_ROWS_MAX)
 
 enum gin_live_code {
     GIN_LIVE_OK, GIN_LIVE_INVALID, GIN_LIVE_LIMIT, GIN_LIVE_NOMEM,
@@ -21,7 +23,7 @@ enum gin_live_kind {
     GIN_LIVE_UNSUPPORTED, GIN_LIVE_MALFORMED
 };
 /* Input strings/views are borrowed for push only. Source index addresses the
- * owner's immutable plan (default <=4, explicit account opt-in <=64), never a
+ * owner's immutable plan (default <=4, explicit account opt-in <=128), never a
  * payload-derived destination. Actual frame source identity, join_ref and epoch
  * validation remain owner/caller preconditions; capacity authenticates nothing.
  * Source
@@ -68,7 +70,7 @@ struct gin_live_queue;
  */
 enum gin_live_code gin_live_queue_new(size_t rows, size_t bytes,
     struct gin_live_queue **out);
-/* Explicit private opt-in: sources1..64, checked before allocation. Same fresh
+/* Explicit private opt-in: sources1..128 and rows1..576. Same fresh
  * NULL out and failure/ownership contract as new; no global policy changes. */
 enum gin_live_code gin_live_queue_new_sources(size_t rows, size_t bytes,
     size_t source_limit, struct gin_live_queue **out);

@@ -17,9 +17,9 @@ int gin_connect_quarantined(const struct gin_connect *);
 /* Private cold opt-in: only IDLE/STOPPED, outside callbacks, with no owned
  * transport, live FD, membership, cleanup failure/quarantine or query receipt.
  * Take even terminal query receipts explicitly before calling. No implicit
- * close, I/O, start, JOIN, query or send. count <=64; NULL plan requires count=0;
+ * close, I/O, start, JOIN, query or send. count <=128; NULL plan requires count=0;
  * a non-NULL unused plan is also valid at count=0. Constructor validation,
- * deep copies, ordering and the 64-topic limit including root still apply.
+ * deep copies, ordering and the 128-topic limit including root still apply.
  * Failure leaves all existing bytes and borrowed views unchanged. Success
  * replaces ONLY topics/count, preserving refs, epoch and owner retry authority.
  * Exception to public stable-view lifetime: success invalidates ALL previously

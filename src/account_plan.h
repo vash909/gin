@@ -12,7 +12,7 @@
  * this creates no inventory window, query, filesystem path or plaintext authority.
  * Native topics deduplicate exact gin_ws_topic values (ASCII target fold only).
  * Root, network parents, own nick, status and windows share the aggregate Native
- * limit of 64; LIMIT rejects the whole plan without partial output.
+ * limit of 128; LIMIT rejects the whole plan without partial output.
  * Immutable snapshots and plans may be freed in either order.
  */
 struct gin_account_plan;

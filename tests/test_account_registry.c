@@ -123,13 +123,13 @@ static void guards(void)
   "{\"kind\":\"query_windows_list\",\"windows\":{\"4294967297\":[{\"network_id\":4294967297,\"target_nick\":\"Peer\",\"opened_at\":\"x\"},{\"network_id\":4294967297,\"target_nick\":\"PEER\",\"opened_at\":\"y\"}]}}"};
  for(i=0;i<2;i++) { x=NULL; CHECK(gin_topology_apply_queries(b,(const unsigned char *)invalid[i],strlen(invalid[i]),&x)!=GIN_TOPOLOGY_OK && !x); }
  }
- for(count=59;count<=60;count++) {
+ for(count=123;count<=124;count++) {
   n=(size_t)snprintf(payload,sizeof(payload),"{\"kind\":\"query_windows_list\",\"windows\":{\"4294967297\":[{\"network_id\":4294967297,\"target_nick\":\"Peer\",\"opened_at\":\"x\"}");
   for(j=1;j<count;j++) n+=(size_t)snprintf(payload+n,sizeof(payload)-n,",{\"network_id\":4294967297,\"target_nick\":\"P%u\",\"opened_at\":\"x\"}",j);
   CHECK(n+4<sizeof(payload)); strcpy(payload+n,"]}}"); x=queries(b,payload);
-  if(count==59) { struct gin_account_registry_delta d;
+  if(count==123) { struct gin_account_registry_delta d;
    CHECK(gin_account_registry_apply(r,x,&scope,&d)==GIN_ACCOUNT_REGISTRY_OK);
-   CHECK(gin_account_registry_source_count(r)==64 && d.windows_added==58 && d.sources_added==58);
+   CHECK(gin_account_registry_source_count(r)==128 && d.windows_added==122 && d.sources_added==122);
   } else rejection(r,x,&scope,GIN_ACCOUNT_REGISTRY_LIMIT);
   gin_topology_free(x);
  }

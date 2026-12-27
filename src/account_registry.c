@@ -3,7 +3,7 @@
 #include "gin_command.h"
 #include <stdlib.h>
 #include <string.h>
-#define SLOTS 64
+#define SLOTS GIN_CONNECT_TOPICS_MAX
 struct gin_account_registry {
     struct gin_account_registry_scope scope;
     char origin[2049], uuid[37], subject[256], chantypes[5];

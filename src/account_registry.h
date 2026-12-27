@@ -8,7 +8,7 @@
  * All inputs disjoint, valid NUL-terminated strings, borrowed for the call.
  * Origin/UUID/topic subject are distinct exact identities; epoch must be nonzero.
  * Constructor requires fresh *out == NULL. All views are owned until free.
- * Fixed retained storage: <=63 networks/windows/nonroot sources each, <=64
+ * Fixed retained storage: <=127 networks/windows/nonroot sources each, <=128
  * aggregate sources including Root. No realloc, threads or global state.
  */
 struct gin_account_registry;

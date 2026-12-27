@@ -11,6 +11,11 @@
 #include <stdio.h>
 #include <string.h>
 
+#define ACCOUNT_CONNECT_MS 5000L
+#define ACCOUNT_REQUEST_MS 15000L
+#define ACCOUNT_JOIN_MS 10000L
+#define ACCOUNT_DISCOVERY_STARTUP_MS 60000u
+
 static volatile sig_atomic_t account_stop;
 static void account_signal(int number) { (void)number; account_stop = 1; }
 static int account_tick(void *context, unsigned *wait_ms)
@@ -29,6 +34,42 @@ static int account_tick(void *context, unsigned *wait_ms)
     return account_stop != 0;
 }
 
+static void account_phase(void *context, unsigned phase)
+{
+    const char **name = context;
+    if (phase == 1) *name = "initial history";
+    else if (phase == 2) *name = "active session";
+}
+
+static const char *discovery_phase(enum gin_account_discovery_phase phase)
+{
+    switch (phase) {
+    case GIN_DISCOVERY_SETUP: return "setup";
+    case GIN_DISCOVERY_HTTPS: return "HTTPS topology";
+    case GIN_DISCOVERY_SOCKET: return "WebSocket setup";
+    case GIN_DISCOVERY_USER_TOPIC: return "WebSocket user topic";
+    case GIN_DISCOVERY_QUERIES: return "WebSocket query inventory";
+    }
+    return "unknown phase";
+}
+
+static const char *discovery_error(struct gin_account_discovery_result result)
+{
+    switch (result.code) {
+    case GIN_DISCOVERY_TOPOLOGY: return gin_topology_error(result.topology);
+    case GIN_DISCOVERY_CONNECT: return gin_connect_error(result.connect);
+    case GIN_DISCOVERY_INVALID: return "invalid settings";
+    case GIN_DISCOVERY_STOP: return "interrupted";
+    case GIN_DISCOVERY_TIMEOUT: return "startup deadline exceeded";
+    case GIN_DISCOVERY_LIMIT: return "query inventory limit exceeded";
+    case GIN_DISCOVERY_NOMEM: return "out of memory";
+    case GIN_DISCOVERY_CLOCK: return "clock failure";
+    case GIN_DISCOVERY_CLEANUP: return "cleanup failed";
+    case GIN_DISCOVERY_OK: break;
+    }
+    return "unknown error";
+}
+
 int gin_account_cli(int argc, char **argv)
 {
     const int signals[] = {SIGINT,SIGTERM,SIGHUP,SIGQUIT,SIGTSTP,SIGTTIN,SIGTTOU,SIGPIPE};
@@ -39,16 +80,19 @@ int gin_account_cli(int argc, char **argv)
     int root_seen = 0, ca_seen = 0, result = 1, initialized = 0, quarantined = 0;
     int diagnostic_failed = 0;
     const char *failure = "gin: account initialization failed\n";
+    const char *connection_phase = "WebSocket startup", *connection_error = NULL;
     char origin[GIN_SESSION_ORIGIN_MAX + 1u];
     struct gin_credential credential = {0};
     struct gin_connect_settings settings = {0};
+    struct gin_connect_settings account_settings;
     struct gin_topology *topology = NULL;
     struct gin_account_plan *plan = NULL;
     struct gin_root root = GIN_ROOT_INITIALIZER;
     int eof_mode = 0;
     struct gin_http_control stop = {account_tick, &eof_mode, 0};
     struct gin_interactive_result login;
-    struct gin_account_discovery_result discovery;
+    struct gin_account_discovery_result discovery = {0};
+    enum gin_account_plan_code planning;
     struct gin_account_owner_input input = {0};
     struct gin_account_owner_result owner;
     if (argc < 3) goto invalid;
@@ -112,16 +156,26 @@ int gin_account_cli(int argc, char **argv)
         goto cleanup;
     }
     if (account_stop) { result = 0; goto cleanup; }
-    failure = "gin: account discovery failed\n";
-    discovery = gin_account_discover(&settings, &credential, "#&+!", &stop, 60000u, &topology);
+    account_settings = settings;
+    account_settings.http.connect_ms = ACCOUNT_CONNECT_MS;
+    account_settings.http.total_ms = ACCOUNT_REQUEST_MS;
+    account_settings.join_ms = ACCOUNT_JOIN_MS;
+    discovery = gin_account_discover(&account_settings, &credential, "#&+!", &stop,
+                                    ACCOUNT_DISCOVERY_STARTUP_MS, &topology);
     quarantined = discovery.quarantined;
     if (discovery.code != GIN_DISCOVERY_OK) {
+        failure = NULL;
         if (account_stop && !discovery.cleanup_failed && !quarantined) result = 0;
         goto cleanup;
     }
     if (account_stop) { result = 0; goto cleanup; }
     failure = "gin: account window planning failed\n";
-    if (gin_account_plan_new(topology, "#&+!", credential.subject_name, &plan) != GIN_ACCOUNT_PLAN_OK) goto cleanup;
+    planning = gin_account_plan_new(topology, "#&+!", credential.subject_name, &plan);
+    if (planning != GIN_ACCOUNT_PLAN_OK) {
+        if (planning == GIN_ACCOUNT_PLAN_LIMIT)
+            failure = "gin: account window planning failed (subscription limit)\n";
+        goto cleanup;
+    }
     /* Stdio can block: finish the notice before acquiring the sole root lease.
      * Never emit diagnostics from an owner phase callback under that lease. */
     if (fputs("gin: plaintext receive tracer; channel and known-open query FIFO sending enabled; encrypted content unsupported\n", stderr) == EOF) {
@@ -135,9 +189,10 @@ int gin_account_cli(int argc, char **argv)
      * Existing decoders reject encrypted content. No encryption implementation. */
 
     input.root = &root; input.plan = plan; input.topology = topology;
-    input.settings = &settings; input.credential = &credential;
+    input.settings = &account_settings; input.credential = &credential;
     input.chantypes = "#&+!"; input.encryption = GIN_RENDER_MODE_PLAIN;
     input.stop = &stop;
+    input.phase = account_phase; input.phase_context = &connection_phase;
     owner = gin_account_owner_run_fifo(&input).owner;
     quarantined = owner.quarantined;
     switch (owner.code) {
@@ -145,7 +200,10 @@ int gin_account_cli(int argc, char **argv)
     case GIN_ACCOUNT_OWNER_HISTORY: failure = "gin: account history recovery failed\n"; break;
     case GIN_ACCOUNT_OWNER_OUTPUT: failure = "gin: account output or checkpoint failed\n"; break;
     case GIN_ACCOUNT_OWNER_DISPATCH: failure = "gin: account event routing failed\n"; break;
-    case GIN_ACCOUNT_OWNER_RECEIVE: failure = "gin: account connection failed\n"; break;
+    case GIN_ACCOUNT_OWNER_RECEIVE:
+        connection_error = owner.receive == GIN_CONNECT_OK ? "invalid connection state" :
+            gin_connect_error(owner.receive);
+        break;
     case GIN_ACCOUNT_OWNER_DEADLINE: failure = "gin: account deadline exceeded\n"; break;
     case GIN_ACCOUNT_OWNER_SINKS: failure = "gin: account window setup failed\n"; break;
     case GIN_ACCOUNT_OWNER_OK:
@@ -166,7 +224,13 @@ cleanup:
     }
     if (sigprocmask(SIG_SETMASK, &original, NULL) != 0) result = 1;
 no_policy:
-    if (result && !diagnostic_failed) fputs(failure, stderr);
+    if (result && !diagnostic_failed) {
+        if (connection_error) fprintf(stderr, "gin: account connection failed (%s: %s)\n",
+                                      connection_phase, connection_error);
+        else if (failure) fputs(failure, stderr);
+        else fprintf(stderr, "gin: account discovery failed (%s: %s)\n",
+                     discovery_phase(discovery.phase), discovery_error(discovery));
+    }
     return result;
 invalid:
     fputs("gin: invalid account arguments; use --help\n", stderr);

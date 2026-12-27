@@ -5,7 +5,7 @@
 #include <string.h>
 
 /* Fixed bounded allocation, independent of the potentially 4096-window input.
- * <=63 Native nonroot topics also bounds retained windows and networks. */
+ * The native nonroot topic limit also bounds retained windows and networks. */
 struct gin_account_plan {
     struct gin_topology_network networks[GIN_CONNECT_TOPICS_MAX];
     struct gin_topology_window windows[GIN_CONNECT_TOPICS_MAX];
@@ -78,7 +78,9 @@ enum gin_account_plan_code gin_account_plan_new(const struct gin_topology *t,
         struct gin_topology_window *d;
         if (!w || (w->role != GIN_REMOTE_CHANNEL && w->role != GIN_REMOTE_QUERY)) { code = GIN_ACCOUNT_PLAN_INVALID; goto fail; }
         if (w->role == GIN_REMOTE_CHANNEL && !w->joined) continue;
-        if ((w->role == GIN_REMOTE_CHANNEL && w->source != GIN_CHANNEL_JOINED) ||
+        /* Autojoin is provenance. The joined flag above controls admission. */
+        if ((w->role == GIN_REMOTE_CHANNEL && w->source != GIN_CHANNEL_JOINED &&
+             w->source != GIN_CHANNEL_AUTOJOIN) ||
             (w->role == GIN_REMOTE_QUERY && (w->joined || w->source != GIN_CHANNEL_NONE || !w->opened_at))) {
             code = GIN_ACCOUNT_PLAN_INVALID; goto fail;
         }

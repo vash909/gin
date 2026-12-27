@@ -29,7 +29,7 @@ int main(int argc, char **argv)
     struct gin_name n, before;
     char out[257] = "unchanged", target[257], component[257];
     enum gin_window_kind kind = GIN_WINDOW_NONCHANNEL;
-    const char *bad[] = {"in", "out", "room", "#%69n", "#IN", "#a%2fb", "#a%2Fb", "#.", "#..", "#", "#%00", "#%GG", "@%69n", "+23in"};
+    const char *bad[] = {"in", "out", "room", "#%69n", "#IN", "#a%2fb", "#a/b", "#a%2F..%2Fb", "#.", "#..", "#", "#%00", "#%GG", "@%69n", "+23in"};
     size_t i;
     (void)argv;
     assert(gin_account_name_prepare("Net", "#in", "#&+!", &n) == 0);
@@ -41,6 +41,7 @@ int main(int argc, char **argv)
     check("+Room", "+2Broom"); check("!Room", "+21room");
     check("##Room", "#%23room"); check("#a.b", "#a.b");
     check("#a%b", "#a%25b"); check("#\xC3\xA9", "#%C3%A9");
+    check("#A/B", "#a%2Fb"); check("#a%2Fb", "#a%252fb");
     for (i = 0; i < sizeof(bad)/sizeof(bad[0]); ++i) {
         strcpy(out, "unchanged"); kind = GIN_WINDOW_NONCHANNEL;
         assert(gin_account_window_decode(bad[i], "#&+!", out, sizeof(out), &kind) == -1);
@@ -69,7 +70,7 @@ int main(int argc, char **argv)
     assert(memcmp(&n, &before, sizeof(n)) == 0);
     assert(gin_account_name_prepare("bad/slug", "#in", "#", &n) == -1);
     assert(memcmp(&n, &before, sizeof(n)) == 0);
-    assert(gin_account_name_prepare("net", "#a/b", "#", &n) == -1);
+    assert(gin_account_name_prepare("net", "#a/../b", "#", &n) == -1);
     assert(gin_account_name_prepare("net", "#\xC0\xAF", "#", &n) == -1);
     assert(gin_account_name_prepare("net", "#in", "##", &n) == -1);
     assert(gin_account_name_prepare("net", "", "#", &n) == -1);

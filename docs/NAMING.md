@@ -9,6 +9,7 @@ hash-prefixed channel. The tables below describe the underlying codec.
 | Target | Account session | Selected window or local init |
 | --- | --- | --- |
 | `#Lobby` | `one/#lobby/` | `one/lobby/` |
+| `#Foo/Bar` | `one/#foo%2Fbar/` | `one/foo%2Fbar/` |
 | `Bob` | `one/@bob/` | `one/@bob/` |
 
 Keep the two roots separate. Inspect the existing tree before writing.
@@ -86,9 +87,11 @@ for an existing root; review paths explicitly before any manual migration.
 
 Targets must be strict UTF-8 scalar sequences: reject invalid continuation,
 overlong, truncated, surrogate or above-U+10FFFF encodings. Reject C0 and C1
-controls, DEL, ASCII whitespace, slash/traversal and exact dot/dotdot bodies.
-A backslash is encoded data, not a POSIX path separator. Unicode whitespace
-outside C0/C1 is retained; no Unicode normalization or locale rules apply.
+controls, DEL and ASCII whitespace. Every slash in a channel name becomes
+`%2F` within a single component, including leading and trailing slashes in
+the body. Reject dot and dotdot parts delimited by slashes and any slash in
+a nonchannel name. A backslash is encoded as data. Unicode whitespace outside
+C0/C1 is retained. No Unicode normalization or locale rules apply.
 Valid Unicode bytes are preserved then percent-encoded, so NFC/NFD and non-ASCII
 case stay distinct even on normalization/case-insensitive filesystems:
 `#é` -> `%C3%A9`, `#é` -> `e%CC%81`, `#É` -> `%C3%89`.

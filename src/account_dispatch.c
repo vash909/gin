@@ -16,8 +16,8 @@ struct gin_account_dispatch {
     struct gin_account_inventory *pending, *accepted;
     uint64_t generation;
     size_t cold_windows;
-    unsigned char admitted[64];
-    unsigned char joined_snapshot[64];
+    unsigned char admitted[GIN_CONNECT_TOPICS_MAX];
+    unsigned char joined_snapshot[GIN_CONNECT_TOPICS_MAX];
 };
 struct gin_account_inventory {
     struct gin_topology *topology;

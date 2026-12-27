@@ -7,6 +7,11 @@
 #include "connect_values.h"
 #include <stdlib.h>
 #include <string.h>
+
+#if GIN_LIVE_ACCOUNT_SOURCES_MAX < GIN_CONNECT_TOPICS_MAX
+#error Account receive queue must accommodate every connection topic
+#endif
+
 struct gin_account_receive {
     struct gin_connect *native;
     struct gin_account_identity identity;
@@ -108,7 +113,9 @@ static enum gin_connect_code receive_new(const struct gin_connect_settings *s,
         }
     }
     if (!consistent(a)) { code=GIN_CONNECT_INVALID; goto fail; }
-    q=gin_live_queue_new_sources(GIN_LIVE_ROWS_MAX,GIN_LIVE_BYTES_MAX,
+    /* Startup snapshots can arrive on each joined topic before the owner
+     * can drain the queue. Keep room for ordinary live traffic as well. */
+    q=gin_live_queue_new_sources(a->hot?GIN_LIVE_ACCOUNT_ROWS_MAX:GIN_LIVE_ROWS_MAX,GIN_LIVE_BYTES_MAX,
         a->hot?GIN_CONNECT_TOPICS_MAX:a->topics,&a->queue);
     if (q) { code=q==GIN_LIVE_NOMEM?GIN_CONNECT_NOMEM:GIN_CONNECT_INVALID; goto fail; }
     *out=a; return GIN_CONNECT_OK;

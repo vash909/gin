@@ -7,7 +7,7 @@
 #include <string.h>
 #include <time.h>
 
-#define ONE_DEST 64u
+#define ONE_DEST GIN_CONNECT_TOPICS_MAX
 struct one_destination {
  struct gin_account_destination destination;
  struct gin_history_scope scope;

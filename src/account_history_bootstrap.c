@@ -5,7 +5,7 @@
 #include <string.h>
 #include <time.h>
 
-#define BOOT_DEST 64u
+#define BOOT_DEST GIN_CONNECT_TOPICS_MAX
 struct boot_destination {
  struct gin_account_destination destination;
  struct gin_history_scope scope;

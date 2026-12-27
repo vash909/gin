@@ -98,7 +98,7 @@ valid_target_text(const char *target)
         size_t count, i;
         unsigned char c = *p;
         if (c < 128) {
-            if (c <= 32 || c == 127 || c == '/')
+            if (c <= 32 || c == 127)
                 return 0;
             count = 1;
             scalar = c;
@@ -147,6 +147,24 @@ gin_chantypes_validate(const char *chantypes)
 }
 
 static int
+valid_channel_body(const char *body)
+{
+    size_t length;
+    /* Slash is encoded as data in both the filename and the HTTP segment.
+     * Reject dot segments in case an HTTP intermediary normalizes them. */
+    if (*body == '\0')
+        return 0;
+    for (;;) {
+        length = strcspn(body, "/");
+        if (body[0] == '.' && (length == 1 || (length == 2 && body[1] == '.')))
+            return 0;
+        if (body[length] == '\0')
+            return 1;
+        body += length + 1;
+    }
+}
+
+static int
 canonicalize(const char *target, const char *chantypes, char canonical[257],
              enum gin_window_kind *kind)
 {
@@ -156,10 +174,12 @@ canonicalize(const char *target, const char *chantypes, char canonical[257],
         return invalid();
     *kind = strchr(chantypes, *target) != NULL ?
         GIN_WINDOW_CHANNEL : GIN_WINDOW_NONCHANNEL;
-    if (*kind == GIN_WINDOW_CHANNEL)
-        ++body;
-    if (*body == '\0' || strcmp(body, ".") == 0 || strcmp(body, "..") == 0)
+    if (*kind == GIN_WINDOW_CHANNEL) {
+        if (!valid_channel_body(body + 1))
+            return invalid();
+    } else if (strchr(body, '/') || strcmp(body, ".") == 0 || strcmp(body, "..") == 0) {
         return invalid();
+    }
     for (i = 0; target[i] != '\0'; ++i) {
         unsigned char c = (unsigned char)target[i];
         canonical[i] = (char)(c >= 'A' && c <= 'Z' ? c + 32 : c);

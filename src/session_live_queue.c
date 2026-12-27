@@ -16,7 +16,7 @@ struct gin_live_queue {
     size_t head;
     size_t tail;
     enum gin_live_code failure;
-    struct entry *slots[GIN_LIVE_ROWS_MAX];
+    struct entry *slots[GIN_LIVE_ACCOUNT_ROWS_MAX];
 };
 
 static size_t bounded_len(const char *s, size_t max)
@@ -49,6 +49,8 @@ static void wipe_mem(void *p, size_t n)
 enum gin_live_code gin_live_queue_new(size_t rows, size_t bytes,
     struct gin_live_queue **out)
 {
+    if (rows > GIN_LIVE_ROWS_MAX)
+        return GIN_LIVE_INVALID;
     return gin_live_queue_new_sources(rows, bytes, GIN_LIVE_SOURCES_MAX, out);
 }
 
@@ -58,7 +60,7 @@ enum gin_live_code gin_live_queue_new_sources(size_t rows, size_t bytes,
     struct gin_live_queue *q;
     if (out == NULL || *out != NULL)
         return GIN_LIVE_INVALID;
-    if (rows < 1u || rows > GIN_LIVE_ROWS_MAX)
+    if (rows < 1u || rows > GIN_LIVE_ACCOUNT_ROWS_MAX)
         return GIN_LIVE_INVALID;
     if (bytes < 1u || bytes > GIN_LIVE_BYTES_MAX)
         return GIN_LIVE_INVALID;
@@ -241,7 +243,7 @@ enum gin_live_code gin_live_queue_push(struct gin_live_queue *queue,
     }
 
     queue->slots[queue->tail] = e;
-    queue->tail = (queue->tail + 1u) % GIN_LIVE_ROWS_MAX;
+    queue->tail = (queue->tail + 1u) % queue->rows;
     queue->count++;
     queue->bytes_used += cost;
     return GIN_LIVE_OK;
@@ -265,7 +267,7 @@ enum gin_live_code gin_live_queue_drop(struct gin_live_queue *queue)
         return GIN_LIVE_EMPTY;
     e = queue->slots[queue->head];
     queue->slots[queue->head] = NULL;
-    queue->head = (queue->head + 1u) % GIN_LIVE_ROWS_MAX;
+    queue->head = (queue->head + 1u) % queue->rows;
     queue->count--;
     queue->bytes_used -= e->alloc_size;
     wipe_mem(e, e->alloc_size);
@@ -302,7 +304,7 @@ void gin_live_queue_free(struct gin_live_queue *queue)
         return;
     n = queue->count;
     for (i = 0u; i < n; i++) {
-        size_t idx = (queue->head + i) % GIN_LIVE_ROWS_MAX;
+        size_t idx = (queue->head + i) % queue->rows;
         struct entry *e = queue->slots[idx];
         if (e != NULL) {
             wipe_mem(e, e->alloc_size);

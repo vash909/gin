@@ -68,7 +68,9 @@ plan_valid(const struct gin_account_plan *plan, const char *chantypes)
             (w->role != GIN_REMOTE_CHANNEL && w->role != GIN_REMOTE_QUERY))
             return 0;
         if (w->role == GIN_REMOTE_CHANNEL) {
-            if (!w->joined || w->source != GIN_CHANNEL_JOINED || w->opened_at ||
+            if (!w->joined ||
+                (w->source != GIN_CHANNEL_JOINED && w->source != GIN_CHANNEL_AUTOJOIN) ||
+                w->opened_at ||
                 w->name.kind != GIN_WINDOW_CHANNEL)
                 return 0;
         } else if (w->joined || w->source != GIN_CHANNEL_NONE || !w->opened_at ||

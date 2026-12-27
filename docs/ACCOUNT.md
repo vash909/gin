@@ -52,6 +52,7 @@ find "$root" -type f -name out -print
 
 For the examples below, substitute your network for `one` and your joined
 channel for `#lobby`. See [path encoding](NAMING.md) for case and special characters.
+Gin includes autojoin channels once Grappa reports that they are joined.
 Use only approved plaintext destinations. Each write below has a real effect.
 Check that Gin is running and the pipe exists before writing. Shell redirection
 can create an ordinary file if the pipe is missing. The `test -p` guard
@@ -127,8 +128,12 @@ If identity or size differs, preserve the original files and investigate.
 Do not truncate logs, edit checkpoints or loosen permissions. A checkpoint
 cannot prove delivery or rule out a duplicate tail.
 
-If startup fails, record the phase printed by Gin. For a history error,
-check server availability and plaintext compatibility. For an output or
+After login, Gin allows up to 5 seconds to connect, 15 seconds per request,
+and 10 seconds for each WebSocket topic to acknowledge a subscription.
+Discovery and startup each have a 60-second deadline. The 128-subscription
+limit includes account, network, status, own-nick and conversation topics.
+If startup fails, record the phase printed by Gin. For a history error, check
+server availability and plaintext compatibility. For an output or
 checkpoint error, stop all owners and inspect the private tree before
 retrying. See the [live restart record](COMPATIBILITY.md). Keep logs,
 credentials and private identifiers out of public reports.

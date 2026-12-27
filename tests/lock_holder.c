@@ -26,7 +26,7 @@ main(int argc, char **argv)
     assert(chdir("/") == 0);
     errno = 0;
     assert(gin_root_acquire(argv[1], &root) == -1 && errno == EINVAL);
-    assert(gin_root_init(&root, "unused", "#bad/name", "#") == -1);
+    assert(gin_root_init(&root, "unused", "#bad/../name", "#") == -1);
     assert(gin_root_init(&root, "net", "#held", "#") == 0);
     assert(gin_root_init(&root, "net", "#second", "#") == 0);
     assert(puts("ready") >= 0);
