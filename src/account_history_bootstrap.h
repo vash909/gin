@@ -8,7 +8,9 @@
  * guarantees matching receiver/dispatcher/output/plan/topology relationship.
  * No constructor, close, restart, login, discovery, mutation or borrowed free.
  * Exact receiver identity/current epoch are checked, not newly authenticated.
- * Baseline progress is immutable, including zero/unknown; no ID becomes a CP.
+ * Standalone calls preserve the baseline. With an owner, only an appended
+ * row matching the last accepted REST ID advances the checkpoint. The
+ * unknown-before flag is preserved, including across restart.
  * One monotonic 60s episode; <=64 destinations, 16 pages each, round robin.
  * Conservative preallocation admission includes old + incoming + replacement;
  * LIMIT is incomplete, never eviction. 4096 rows/8MiB and 512 live identities

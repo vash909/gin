@@ -37,7 +37,8 @@ int gin_account_cli(int argc, char **argv)
     size_t installed = 0, i, length;
     const char *root_path = "./irc", *ca = NULL;
     int root_seen = 0, ca_seen = 0, result = 1, initialized = 0, quarantined = 0;
-    int diagnostic_failed = 0, input_failed = 0;
+    int diagnostic_failed = 0;
+    const char *failure = "gin: account initialization failed\n";
     char origin[GIN_SESSION_ORIGIN_MAX + 1u];
     struct gin_credential credential = {0};
     struct gin_connect_settings settings = {0};
@@ -103,6 +104,7 @@ int gin_account_cli(int argc, char **argv)
     settings.join_ms = GIN_SESSION_JOIN_MS;
     if (gin_http_global_init() != GIN_HTTP_OK) goto cleanup;
     initialized = 1;
+    failure = "gin: account login failed\n";
     login = gin_interactive_login(&settings.http, &settings.policy, argv[2], &stop, &credential);
     if (login.reason != GIN_INTERACTIVE_OK) {
         if (login.tty != TP_RESTORE &&
@@ -110,6 +112,7 @@ int gin_account_cli(int argc, char **argv)
         goto cleanup;
     }
     if (account_stop) { result = 0; goto cleanup; }
+    failure = "gin: account discovery failed\n";
     discovery = gin_account_discover(&settings, &credential, "#&+!", &stop, 60000u, &topology);
     quarantined = discovery.quarantined;
     if (discovery.code != GIN_DISCOVERY_OK) {
@@ -117,6 +120,7 @@ int gin_account_cli(int argc, char **argv)
         goto cleanup;
     }
     if (account_stop) { result = 0; goto cleanup; }
+    failure = "gin: account window planning failed\n";
     if (gin_account_plan_new(topology, "#&+!", credential.subject_name, &plan) != GIN_ACCOUNT_PLAN_OK) goto cleanup;
     /* Stdio can block: finish the notice before acquiring the sole root lease.
      * Never emit diagnostics from an owner phase callback under that lease. */
@@ -125,6 +129,7 @@ int gin_account_cli(int argc, char **argv)
         goto cleanup;
     }
     if (account_stop) { result = 0; goto cleanup; }
+    failure = "gin: account root acquisition failed\n";
     if (gin_root_acquire(root_path, &root) != 0) goto cleanup;
     /* Explicit frontend plaintext policy, never inferred from inventory/nick.
      * Existing decoders reject encrypted content. No encryption implementation. */
@@ -135,7 +140,18 @@ int gin_account_cli(int argc, char **argv)
     input.stop = &stop;
     owner = gin_account_owner_run_fifo(&input).owner;
     quarantined = owner.quarantined;
-    input_failed = owner.code == GIN_ACCOUNT_OWNER_INPUT;
+    switch (owner.code) {
+    case GIN_ACCOUNT_OWNER_INPUT: failure = "gin: unsupported or invalid account FIFO record\n"; break;
+    case GIN_ACCOUNT_OWNER_HISTORY: failure = "gin: account history recovery failed\n"; break;
+    case GIN_ACCOUNT_OWNER_OUTPUT: failure = "gin: account output or checkpoint failed\n"; break;
+    case GIN_ACCOUNT_OWNER_DISPATCH: failure = "gin: account event routing failed\n"; break;
+    case GIN_ACCOUNT_OWNER_RECEIVE: failure = "gin: account connection failed\n"; break;
+    case GIN_ACCOUNT_OWNER_DEADLINE: failure = "gin: account deadline exceeded\n"; break;
+    case GIN_ACCOUNT_OWNER_SINKS: failure = "gin: account window setup failed\n"; break;
+    case GIN_ACCOUNT_OWNER_OK:
+    case GIN_ACCOUNT_OWNER_CLEANUP: failure = "gin: account shutdown failed\n"; break;
+    default: failure = "gin: account session failed\n"; break;
+    }
     result = owner.code == GIN_ACCOUNT_OWNER_OK ? 0 : 1;
 cleanup:
     if (eof_mode < 0) result = 1;
@@ -150,8 +166,7 @@ cleanup:
     }
     if (sigprocmask(SIG_SETMASK, &original, NULL) != 0) result = 1;
 no_policy:
-    if (result && !diagnostic_failed) fputs(input_failed ?
-        "gin: unsupported or invalid account FIFO record\n" : "gin: account receive tracer failed\n", stderr);
+    if (result && !diagnostic_failed) fputs(failure, stderr);
     return result;
 invalid:
     fputs("gin: invalid account arguments; use --help\n", stderr);

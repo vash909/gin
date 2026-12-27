@@ -79,6 +79,21 @@ results retain actual operation outcomes and rejection state; a private fixture
 observer exposes receipts for qualification. The installed account CLI does
 not publish per-operation success receipts or recipient-delivery claims.
 
+## Recovery after a lost connection
+
+An idle owner permits one retry for a peer close or transient transport I/O
+failure. TLS, protocol, expiry, local failures and outstanding operations do
+not gain a retry. The owner revalidates subscriptions and inventory, rebinds
+the output descriptors and discards query handoffs tied to the old socket.
+It repeats bounded history recovery for the startup plan, then rebuilds
+focused history for dynamically added queries before reading their pipes.
+Buffered live rows for those queries still count against admission limits.
+
+The owner preserves the checkpoint of each destination independently.
+Only a successfully appended row matching the final confirmed REST ID in
+a drained batch advances it. Interrupted publication can leave ambiguous
+output. No outgoing operation is replayed.
+
 ## Evidence
 
 `tests/test_account_dynamic_fifo.py` uses the real production account CLI and

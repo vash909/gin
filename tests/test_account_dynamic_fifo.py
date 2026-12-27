@@ -54,7 +54,9 @@ class DynamicFIFO(unittest.TestCase):
                 fcntl.fcntl(gate_r, fcntl.F_SETFL, fcntl.fcntl(gate_r, fcntl.F_GETFL) | os.O_NONBLOCK)
                 descriptors += [gate_r, gate_w]
             try:
-                with self.fixture(mode or ('lifecycle' if channels else 'fifo'), operations, channels, reconnect_mode, bound=bound) as (state, origin):
+                resumed = [target for target in (*channels, 'Peer')
+                           if (root / 'one' / ('@peer' if target == 'Peer' else target) / '.gin.checkpoint').exists()]
+                with self.fixture(mode or ('lifecycle' if channels else 'fifo'), operations, channels, reconnect_mode, bound=bound, resumed=resumed) as (state, origin):
                     binary = ROOT / ('.build/gin_account_admission_observer' if observed or dynamic.SETUP_PROFILE else '.build/gin')
                     staged = os.environ.get('GIN_ACCOUNT_STAGED_BINARY')
                     if staged:
@@ -110,7 +112,8 @@ class DynamicFIFO(unittest.TestCase):
                     elif mode == 'restart-corrupt':
                         self.assertTrue(until(lambda: process.poll() is not None))
                     else:
-                        self.assertTrue(until(lambda: state['records'] == state['expected'][:-3] and (root / 'one/@peer/out').exists()))
+                        self.assertTrue(until(lambda: state['records'] == state['expected'][:-3] and
+                            (root / 'one/@peer/.gin.checkpoint').is_file()))
                     yield root, state, process, until, write
                     if process.poll() is None:
                         state['shutdown_requested'].set()
@@ -734,6 +737,29 @@ class DynamicFIFO(unittest.TestCase):
             self.assertEqual(process.wait(timeout=16), 1, msg='GIN_RECONNECT_HEARTBEAT')
             self.assertEqual(state['records'], state['expected'])
 
+    def test_beta_reconnect_gap(self):
+        self.check_gap('fifo-gap')
+
+    def test_beta_reconnect_transport(self):
+        self.check_gap('fifo-drop')
+
+    def check_gap(self, mode):
+        with self.client(mode=mode, reconnect_mode='real') as (root, state, process, until, write):
+            self.admit(root, state, until)
+            logs = [root / 'one' / peer / 'out' for peer in ('@peer', '@aaron')]
+            prefixes = [log.read_bytes() for log in logs]
+            sent = threading.Event()
+            state['events'].put_nowait((b'', 8, True, sent))
+            self.assertTrue(sent.wait(3))
+            self.assertTrue(until(lambda: state['ws'] == 3))
+            for log, prefix, ident in zip(logs, prefixes, (81, 82)):
+                self.assertTrue(until(lambda: dynamic.line(ident) in log.read_bytes()))
+                self.assertTrue(log.read_bytes().startswith(prefix))
+                self.assertEqual(log.read_bytes().count(dynamic.line(ident)), 1)
+                self.assertEqual(log.read_bytes().count(dynamic.line(10)), 1)
+            self.assertEqual(state['records'], state['expected'])
+            self.assertIsNone(process.poll())
+
     def test_beta_reconnect_history(self):
         with self.client(mode='fifo-history', reconnect_mode='real') as (root, state, process, until, write):
             sent = threading.Event()
@@ -827,7 +853,7 @@ class DynamicFIFO(unittest.TestCase):
                 self.assertIsNone(process.poll())
                 state['events'].put_nowait([None, None, dynamic.NETWORK + '/channel:peer', 'event', {'kind': 'message', 'message': dynamic.row('Peer', 942)}])
                 self.assertTrue(until(lambda: output.read_bytes().endswith(dynamic.line(942))))
-                self.assertTrue(output.read_bytes().startswith(saved), msg='GIN_RESTART_PREFIX')
+                self.assertEqual(output.read_bytes(), saved + dynamic.line(942), msg='GIN_RESTART_PREFIX')
 
     def test_beta_restart_anchor(self):
         with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
@@ -867,7 +893,7 @@ class DynamicFIFO(unittest.TestCase):
             self.assertEqual(data[:8], b'GINCP\x00\x00\x01')
             self.assertEqual(int.from_bytes(data[32:40], 'big'), output.stat().st_ino)
             self.assertEqual(int.from_bytes(data[40:48], 'big'), output.stat().st_size)
-            checkpoint.write_bytes(data[:8] + 10 .to_bytes(8, 'big') + data[16:])
+            self.assertEqual(int.from_bytes(data[8:16], 'big'), 10)
             with self.client(restart=shared, mode='restart-anchor') as (root, state, process, until, write):
                 self.assertIsNone(process.poll())
                 requests = [target for method, target in state['records'] if method == 'GET' and '/channels/Peer/messages?' in target]
@@ -913,11 +939,11 @@ class DynamicFIFO(unittest.TestCase):
             self.assertEqual(data[:8], b'GINCP\x00\x00\x01')
             self.assertEqual(int.from_bytes(data[32:40], 'big'), output.stat().st_ino)
             self.assertEqual(int.from_bytes(data[40:48], 'big'), output.stat().st_size)
-            self.assertEqual(int.from_bytes(data[8:16], 'big'), 0, msg='GIN_RESTART_LIVE_MAX')
+            self.assertEqual(int.from_bytes(data[8:16], 'big'), 10, msg='GIN_RESTART_LIVE_MAX')
             with self.client(restart=shared) as (root, state, process, until, write):
                 self.assertIsNone(process.poll())
                 requests = [target for method, target in state['records'] if method == 'GET' and '/channels/Peer/messages?' in target]
-                self.assertEqual(requests, [dynamic.path('Peer')])
+                self.assertEqual(requests, [dynamic.path('Peer', 10)])
 
     def test_beta_restart_corrupt(self):
         with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
@@ -937,6 +963,7 @@ class DynamicFIFO(unittest.TestCase):
                 self.assertEqual(process.returncode, 1, msg='GIN_RESTART_CORRUPT')
                 self.assertEqual(other.read_bytes(), saved)
                 self.assertEqual(checkpoint.read_bytes(), b'broken')
+            self.assertIn(b'gin: account output or checkpoint failed', state['terminal'])
 
     def test_beta_restart_resend(self):
         with tempfile.TemporaryDirectory(dir=ROOT / '.build') as tmp, dynamic.socket.socket() as listener:
@@ -976,11 +1003,12 @@ class DynamicFIFO(unittest.TestCase):
             saved = checkpoint.read_bytes()
             self.assertTrue(saved.startswith(b'GINCP'))
             with self.client(restart=shared, mode='restart-encrypted') as (root, state, process, until, write):
-                self.assertIn(('GET', dynamic.path('Peer')), state['records'])
+                self.assertIn(('GET', dynamic.path('Peer', 10)), state['records'])
                 self.assertEqual(process.wait(timeout=5), 1, msg='GIN_RESTART_ENCRYPTED')
             self.assertEqual(output.read_bytes(), dynamic.line(10))
             self.assertEqual(checkpoint.read_bytes(), saved)
             self.assertNotIn(b'PrivateRestartSentinel', state['terminal'])
+            self.assertIn(b'gin: account history recovery failed', state['terminal'])
 
     def test_focused_history_overflow_keeps_unproven_rows_private(self):
         with self.client(mode='history-overflow') as (root, state, process, until, write):

@@ -380,13 +380,17 @@ struct gin_account_history_one_result gin_account_history_one_controlled(const s
    for(j=0;j<gin_history_page_count(view);j++) {
     struct gin_account_history_output_result written;
     o.result.code=one_boundary(&o,&wait);if(o.result.code!=GIN_HISTORY_OK) goto done;
-    written=gin_account_output_append_history(in->output,&o.destinations[o.selected].destination,view,j,o.destinations[o.selected].anchor);
+    /* Preserve the confirmed REST prefix across later buffered live rows. */
+    const struct gin_history_row *row=gin_history_page_row(view,j);
+    int64_t anchor=live && row->id==status.fetch_after ? row->id : o.destinations[o.selected].anchor;
+    written=gin_account_output_append_history(in->output,&o.destinations[o.selected].destination,view,j,anchor);
     if(written.history==GIN_HISTORY_IGNORE) continue;
     if(written.history==GIN_HISTORY_OK) {o.result.output_attempted=1;o.result.output=written.output;}
     o.result.cleanup_failed|=written.output.cleanup_failed|written.output.checkpoint.cleanup_failed;
     o.result.code=written.history;
     if(o.result.code==GIN_HISTORY_OK && written.output.code!=GIN_CHECKPOINT_OK) o.result.code=GIN_HISTORY_REMOTE;
     if(o.result.code!=GIN_HISTORY_OK) goto done;
+    o.destinations[o.selected].anchor=anchor;
     o.result.appended++;
    }
   }

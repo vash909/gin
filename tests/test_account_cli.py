@@ -225,7 +225,7 @@ class CLI(wire.Replan):
             if not data: continue
             record, _ = self.pinned_bytes(root / Path(path).parent / '.gin.checkpoint')
             self.assertEqual(record[:8], b'GINCP\0\0\1')
-            self.assertEqual(tuple(int.from_bytes(record[i:i+8], 'big') for i in (8,16,24,32,40)), (0,1,log.st_dev,log.st_ino,log.st_size))
+            self.assertEqual(tuple(int.from_bytes(record[i:i+8], 'big') for i in (8,16,24,32,40)), (10,1,log.st_dev,log.st_ino,log.st_size))
             self.assertIn(origin.encode(), record); self.assertIn(wire.ME['id'].encode(), record)
         return True
 

@@ -8,7 +8,7 @@
  * inventory resolution may invalidate the adopted topology during this call.
  * The owner asserts new_window_first/count from the exact preceding registry
  * apply delta and previous window count. These are not authentication proofs.
- * No all-account bootstrap, retry, old history fetch or safe-anchor promotion.
+ * No all-account bootstrap, retry, old history fetch or live-ID promotion.
  * stop tick may only check owner stop/reduce wait, not reenter this composition.
  */
 struct gin_account_history_one_input {
@@ -59,7 +59,8 @@ struct gin_account_history_one_result {
  * On failure recovery allocations are freed, borrowed owners stay open and any
  * emitted pending proposal is returned without resolution/free. Caller keeps
  * it alive until dispatcher resolution or destruction makes release safe.
- * Old and selected processing anchors remain their independent entry snapshots.
+ * Standalone calls preserve all entry anchors. With the live owner, only
+ * an appended selected row matching the final REST ID advances its anchor.
  * Appended prefixes/published checkpoint ambiguity are never rolled back/replayed.
  */
 struct gin_account_history_one_result gin_account_history_one(

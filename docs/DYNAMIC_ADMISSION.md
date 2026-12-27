@@ -43,7 +43,7 @@ heartbeat BUSY without admitting an operation; its original five-second
 allowance covers submission and the Native reply. Already admitted mutations
 are never retried. The owner takes actual terminal receipts before admission
 and shutdown. Heartbeats use a 30-second interval and 10-second reply timeout;
-the account owner permits [one guarded peer-close retry](ACCOUNT.md#recovery).
+the account owner permits [one guarded reconnect](ACCOUNT.md#recovery).
 
 A completely appended recovery transfers its immutable baseline to a handoff.
 The current-binding guard additionally requires Native READY, an actual
@@ -76,9 +76,14 @@ claimed transactionally recovered.
 
 ## Acceptance evidence and remaining boundary
 
-During the recorded output fixture teardown phase, a reproduction attempt was described starting with `make .build/account_output_driver`, followed by `GIN_ACCOUNT_OUTPUT_DRIVER=.build/account_output_driver python3 tests/test_account_output.py`; this attempt is not guaranteed to reproduce the issue, and later passes of that command cannot establish its cause.
-
-ROADMAP.md section 18.4.6 records an original output fixture teardown timeout, which is the available evidence for this issue; no original trace, log output, fixture code, timing information, stack trace, or resource-specific detail was supplied, so the specific resource involved, whether any run or fix occurred, and any root cause cannot be determined from the provided information.
+The original output teardown timeout in [18.4.6](../ROADMAP.md) has no
+retained trace or phase timings. In the current fixture the child process
+has an 18-second communication deadline. The server separately allows four
+seconds to join its accept loop and workers. A local sensitivity check with
+a stalled child triggered the explicit driver wait diagnostic and cleanup.
+Three subsequent runs of the real driver passed all nine cases across
+normal, replaced-output and partial-write paths. This distinguishes the
+current failure phases without assigning a cause to the historical timeout.
 
 `tests/test_account_dynamic.py` runs the actual account executable against
 synthetic verified loopback HTTPS/WSS. Its exact HTTP/join ledgers demonstrate

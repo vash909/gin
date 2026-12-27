@@ -2,7 +2,7 @@
 
 | Interface | Observed server | Evidence |
 | --- | --- | --- |
-| [Account session](ACCOUNT.md) | Grappa 1.7.0 · protocol 68 | Channel and private receipt confirmed. One restart failed. |
+| [Account session](ACCOUNT.md) | Grappa 1.7.0 · protocol 68 | Channel and private receipt, gap recovery and same-root restarts observed. Earlier startup failures remain unexplained. |
 | [Selected window](SESSION.md) | Grappa 1.6.4 · protocol 63 | [Earlier smoke tests](LIVE_TESTS.md) covered controls, reconnect and history on a different build. |
 
 These observations apply only to the tested workflows. No Grappa revision
@@ -29,9 +29,35 @@ identifier, host, channel name or credential is included in this record.
 The first restart returned failure with both messages still on disk.
 A separate read-only diagnostic build completed initial history and a
 same-root restart with both messages present, then exited cleanly.
-The original failure remains unexplained. This evidence does not establish
-reliable restarts, live reconnect after link loss, encrypted messaging or
-general delivery guarantees. See [local checks and remaining gates](ACCOUNT.md).
+The original failure remains unexplained.
+
+## Account recovery follow-up
+
+On 2026-12-27 the same authorized deployment reported version 1.7.0,
+protocol 68 and minimum 1. Testing used separate private roots, verified TLS
+and the account CLI. Only one new channel message was authorized and sent.
+
+| Step | Observation |
+| --- | --- |
+| Interrupt the idle client socket | The earlier build exited on transport I/O failure. A clean WebSocket close exercised a different path in the local fixtures. |
+| Retry with bounded history recovery | An initial launch exited before the send. On the next run the operator suspended the client, shut down only its socket and submitted one marker through the service API. HTTP returned 201. |
+| Resume the same process | A new socket appeared and the marker reached the log once. All earlier log prefixes and inodes survived. A restart appended a second local copy without a second send. |
+| Retest with checkpoint advancement | A fresh root loaded the existing marker once. After a second socket interruption, the marker count stayed at one and all three conversation logs were unchanged. |
+| Restart on that root | The installed CLI exited cleanly and four successive launches left all three logs unchanged. Each prompted again. |
+
+The intermediate installed binary that recovered the marker had SHA-256
+`f752d26d644711cee75811a5059687cd47bca25ce90fe7481b33d261bc740c1e`.
+The checkpoint retest used
+`6ab2fc7fc2d9f47785bfac38badb2a4d1b581342cf88a80197425976b289b830`.
+These identify local test builds before final review. The later change to
+the error result on a failed progress lookup was outside those runs.
+
+The transport and checkpoint regressions were reproduced independently.
+Neither explains the earlier intermittent startup exits. Gin now reports
+the failing phase without exposing response bodies or credentials. A
+successful restart cannot establish exactly-once delivery. Live testing
+did not cover encrypted traffic, arbitrary topology changes or repeated
+connection losses within one session.
 
 ## Current status
 

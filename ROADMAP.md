@@ -7,7 +7,7 @@
 | Area | Evidence and remaining work |
 | --- | --- |
 | Account workflow | [PR #43](https://github.com/vash909/gin/pull/43) merged as `f279d29`. Its [required CI](https://github.com/vash909/gin/actions/runs/52123116973) passed. See the [installed workflow](docs/ACCOUNT.md). |
-| Live testing | [Grappa 1.7.0 / protocol 68](docs/COMPATIBILITY.md) confirmed channel and private receipt. Investigate the failed restart and verify account recovery after link loss. |
+| Live testing | [Grappa 1.7.0 / protocol 68](docs/COMPATIBILITY.md) confirmed channel and private receipt, recovery across a transport interruption and repeated restarts. Review earlier unexplained startup failures before release. |
 | Release | Complete platform and compatibility review for the chosen revision, verify the release archive and checksums, and obtain explicit approval before tagging. |
 
 The numbered milestones below define acceptance criteria. For the remaining

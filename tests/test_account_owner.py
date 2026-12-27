@@ -129,7 +129,7 @@ class Owner(wire.Replan):
     cps=list(root.rglob('.gin.checkpoint'));self.assertEqual(len(cps),6)
     for cp in cps:
      data=cp.read_bytes();log=(cp.parent/'out').stat()
-     self.assertEqual(data[:8],b'GINCP\0\0\1');self.assertEqual(int.from_bytes(data[8:16],'big'),0)
+     self.assertEqual(data[:8],b'GINCP\0\0\1');self.assertEqual(int.from_bytes(data[8:16],'big'),20 if cp.parent.name=='#old1' else 10)
      self.assertEqual(int.from_bytes(data[16:24],'big'),1)
      self.assertEqual(tuple(int.from_bytes(data[i:i+8],'big') for i in (24,32,40)),(log.st_dev,log.st_ino,log.st_size))
      self.assertIn(origin.encode(),data);self.assertIn(wire.ME['id'].encode(),data)

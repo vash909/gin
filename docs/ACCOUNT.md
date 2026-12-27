@@ -51,7 +51,7 @@ find "$root" -type f -name out -print
 ```
 
 For the examples below, substitute your network for `one` and your joined
-channel for `lobby`. See [path encoding](NAMING.md) for case and special characters.
+channel for `#lobby`. See [path encoding](NAMING.md) for case and special characters.
 Use only approved plaintext destinations. Each write below has a real effect.
 Check that Gin is running and the pipe exists before writing. Shell redirection
 can create an ordinary file if the pipe is missing. The `test -p` guard
@@ -61,7 +61,7 @@ for errors and avoid concurrent changes to the directory.
 
 ```sh
 net="$root/one"
-room="$net/lobby"
+room="$net/#lobby"
 tail -n 20 "$room/out"
 test -p "$room/in" && printf '%s\n' 'Hello from gin!' > "$room/in"
 ```
@@ -107,21 +107,31 @@ then sign in again so Gin can discover it at startup.
 
 ## Recovery
 
-A clean peer close can trigger one guarded reconnect. Pending work, expiry,
-unsupported topology changes and repeated loss can terminate the session.
+After a peer close or transient transport I/O failure, Gin can reconnect
+once while idle. It validates the new subscriptions and query inventory,
+then fetches bounded history for existing windows and rechecks queries
+opened during the session. Previously logged rows may appear again.
+Pending work, expiry, unsupported topology changes and repeated loss can
+terminate the session.
 Do not automatically resubmit a message with an uncertain result. On restart
 use the same origin and root and authenticate again. Keep the persistent
 `.gin.lock` file. Stop all owners before copying the private tree for diagnosis.
 
-The output append precedes checkpoint publication. A rejected output can leave
-both files unchanged. A rejected checkpoint can leave a longer log and older
-processing evidence. If identity or size differs, preserve the original files
-and investigate. Do not truncate logs, edit checkpoints or loosen permissions.
-An incoming tail can be duplicated. A checkpoint cannot prove delivery.
+Gin saves the last confirmed REST ID only after appending the matching row
+from a drained history batch. A higher live ID cannot advance that checkpoint.
+If you upgrade from a build that left the checkpoint at zero, the first
+catch-up can repeat older messages. Gin preserves the originals.
 
-The [Grappa 1.7.0 observation](COMPATIBILITY.md) includes one unexplained
-restart failure. Preserve the root if this happens. Keep logs, credentials
-and private identifiers out of public reports.
+A rejected checkpoint can leave a longer log and older processing evidence.
+If identity or size differs, preserve the original files and investigate.
+Do not truncate logs, edit checkpoints or loosen permissions. A checkpoint
+cannot prove delivery or rule out a duplicate tail.
+
+If startup fails, record the phase printed by Gin. For a history error,
+check server availability and plaintext compatibility. For an output or
+checkpoint error, stop all owners and inspect the private tree before
+retrying. See the [live restart record](COMPATIBILITY.md). Keep logs,
+credentials and private identifiers out of public reports.
 
 ## Try the installed workflow offline
 
