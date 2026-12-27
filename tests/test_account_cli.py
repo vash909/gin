@@ -43,11 +43,15 @@ QUERIES = {'kind': 'query_windows_list', 'windows': {'1': [{'network_id': 1, 'ta
 WS = '/socket/websocket?vsn=2.0.0&client_proto=36'
 
 
-def request_ledger(scopes):
+def history_path(net, target, page_size):
+    return support.path(net, target).replace('limit=50', f'limit={page_size}')
+
+
+def request_ledger(scopes, page_size=50):
     expected = [('GET', '/api/config'), ('POST', '/auth/login')]
     expected.extend(('GET', p) for p in ['/api/config', '/me', '/boot', '/api/config', '/me', WS, '/api/config', '/me', WS])
     for net, target in scopes:
-        expected.extend([('GET', '/api/config'), ('GET', '/me'), ('GET', support.path(net, target))])
+        expected.extend([('GET', '/api/config'), ('GET', '/me'), ('GET', history_path(net, target, page_size))])
     return expected
 
 
@@ -59,9 +63,13 @@ class CLI(wire.Replan):
         scopes = SCOPES[:3] + [('one', channel) for channel in extra_channels] + SCOPES[3:]
         channel_topic = 'grappa:user:Alice/network:one/channel:'
         topics = TOPICS[:6] + [channel_topic + channel for channel in extra_channels] + TOPICS[6:]
+        full_topics = topics
+        if len(topics) > 100:
+            topics = [topic for topic in topics if '/network:' not in topic or '/channel:' in topic]
         boot = {**BOOT, 'channels': {**BOOT['channels'], 'one': BOOT['channels']['one'] + [
             {'name': channel, 'joined': True, 'source': 'joined'} for channel in extra_channels]}}
-        expected = request_ledger(scopes)
+        page_size = 100 if len(topics) > 64 else 50
+        expected = request_ledger(scopes, page_size)
         listener = socket.socket()
         listener.bind(('127.0.0.1', 0)); listener.listen(36); listener.settimeout(.05)
         ctx = self.tls(); stop = threading.Event(); late = threading.Event()
@@ -98,15 +106,25 @@ class CLI(wire.Replan):
                     buf = bytearray()
                     def send(frame):
                         c.sendall(server_frame(json.dumps(frame).encode()))
-                    for i, topic in enumerate(topics[:1] if attempt == 1 else topics):
+                    joining = topics[:1] if attempt == 1 else topics
+                    rejected = False
+                    i = 0
+                    while i < len(joining):
                         while True:
                             frame = take_client_frame(buf)
                             if frame is not None: break
                             block = c.recv(16384); assert block, 'join EOF'; buf.extend(block)
                         assert frame[0] == 1 and frame[1]
                         jr, ref, got, event, value = json.loads(frame[2])
+                        if attempt == 2 and i == 1 and got == full_topics[1]:
+                            joining = full_topics
+                        topic = joining[i]
                         assert jr == ref and got == topic and event == 'phx_join' and value == {}, 'unexpected topic join'
                         state['joins'].append(got)
+                        if i == 100:
+                            send([jr, ref, topic, 'phx_reply', {'status': 'error', 'response': {'reason': 'too many channels joined'}}])
+                            rejected = True
+                            break
                         reply = [jr, ref, topic, 'phx_reply', {'status': 'ok', 'response': {'protocol_version': 40} if i == 0 else {}}]
                         if attempt == 1:
                             queries = {'kind': 'query_windows_list', 'windows': ['PrivateResponseSentinel']} if discovery_fault == 'queries' else QUERIES
@@ -115,6 +133,11 @@ class CLI(wire.Replan):
                             if extra_channels and topic == channel_topic + CHANNEL and stop.wait(3.25):
                                 return
                             c.sendall(server_frame(json.dumps(reply).encode()))
+                            if extra_channels and i == 0:
+                                for kind, status in (('join_failed', 'failed'), ('kicked', 'kicked'),
+                                                     ('window_invited', 'invited')):
+                                    send([jr, None, topic, 'event', {'kind': kind, 'state': status,
+                                                                     'network': 'one', 'channel': '#inactive-' + status}])
                             if extra_channels and '/channel:#' in topic:
                                 network, channel = topic.split('/network:', 1)[1].split('/channel:', 1)
                                 snapshot = {'network': network, 'channel': channel}
@@ -123,7 +146,15 @@ class CLI(wire.Replan):
                                               {'kind': 'members_seeded', 'members': []},
                                               {'kind': 'joined', 'state': 'joined'}):
                                     send([jr, None, topic, 'event', {**snapshot, **event}])
-                    if attempt == 2:
+                                if channel == CHANNEL:
+                                    for ident, kind in enumerate(('join', 'part', 'quit', 'nick_change',
+                                                                  'mode', 'kick', 'topic'), 100):
+                                        row = {**support.row(network, channel, ident), 'kind': kind, 'body': None}
+                                        if kind == 'kick':
+                                            row['meta'] = {'target': 'peer-nick'}
+                                        send([jr, None, topic, 'event', {'kind': 'message', 'message': row}])
+                        i += 1
+                    if attempt == 2 and not rejected and discovery_fault != 'history-auth':
                         assert state['challenge'].wait(35 if extra_channels else 12), 'checkpoint challenge absent'
                         # Sent only after the independent parent pins the last
                         # bootstrap checkpoint. Native has no service call
@@ -169,10 +200,16 @@ class CLI(wire.Replan):
                                     return
                                 value = {'private': 'PrivateResponseSentinel'} if discovery_fault == 'boot' else boot
                             else:
-                                matches = [(n, t) for n, t in scopes if support.path(n, t) == path]
+                                if discovery_fault == 'history-auth':
+                                    c.sendall(b'HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+                                    return
+                                matches = [(n, t) for n, t in scopes if history_path(n, t, page_size) == path]
                                 assert len(matches) == 1
                                 net, target = matches[0]
                                 value = [] if target == '#aquiet' else [support.row(net, target, 10)]
+                                if target in extra_channels:
+                                    value = [{**support.row(net, target, ident), 'kind': 'join', 'body': None}
+                                             for ident in range(1, 49)] + [support.row(net, target, 49)]
                                 if (net, target) == ('two', 'Other'):
                                     state['final'].set()
                                     assert state['release'].wait(8), 'final REST gate absent'
@@ -207,7 +244,8 @@ class CLI(wire.Replan):
         cases = (('boot', 5, b'HTTPS topology: malformed-topology'),
                  ('upgrade', 8, b'WebSocket setup: handshake'),
                  ('queries', 8, b'WebSocket query inventory: malformed-topology'),
-                 ('session-upgrade', 11, b'WebSocket startup: handshake'))
+                 ('session-upgrade', 11, b'WebSocket startup: handshake'),
+                 ('history-auth', 14, b'history authentication failed'))
         for fault, request_count, diagnostic in cases:
             with self.subTest(fault=fault), self.fixture(fault) as (state, origin, _), \
                     tempfile.TemporaryDirectory(prefix='gin-discovery-', dir=os.environ.get('TMPDIR') or str(ROOT / '.build')) as tmp:
@@ -229,10 +267,11 @@ class CLI(wire.Replan):
                     finally:
                         proc.close()
                     self.assertEqual(state['records'], EXPECTED[:request_count])
-                    if fault == 'session-upgrade':
+                    if fault in ('session-upgrade', 'history-auth'):
                         self.assertTrue(self.lock_available(Path(tmp) / 'irc'))
                         notice = b'gin: plaintext receive tracer; channel and known-open query FIFO sending enabled; encrypted content unsupported\r\n'
-                        expected = notice + b'gin: account connection failed (' + diagnostic + b')\r\n'
+                        phase = b'account connection failed' if fault == 'session-upgrade' else b'account history recovery failed'
+                        expected = notice + b'gin: ' + phase + b' (' + diagnostic + b')\r\n'
                     else:
                         self.assertEqual(list(Path(tmp).iterdir()), [])
                         expected = b'gin: account discovery failed (' + diagnostic + b')\r\n'
@@ -297,7 +336,8 @@ class CLI(wire.Replan):
             return data, after
         finally: os.close(fd)
 
-    def checkpoint_barrier(self, root, expected, origin):
+    def checkpoint_barrier(self, root, expected, origin, anchors=None):
+        anchors = {} if anchors is None else anchors
         paths = {str(Path(p).parent / '.gin.checkpoint') for p, data in expected.items() if data}
         actual = {str(p.relative_to(root)) for p in root.rglob('.gin.checkpoint')}
         self.assertTrue(actual <= paths, 'unexpected checkpoint')
@@ -308,7 +348,8 @@ class CLI(wire.Replan):
             if not data: continue
             record, _ = self.pinned_bytes(root / Path(path).parent / '.gin.checkpoint')
             self.assertEqual(record[:8], b'GINCP\0\0\1')
-            self.assertEqual(tuple(int.from_bytes(record[i:i+8], 'big') for i in (8,16,24,32,40)), (10,1,log.st_dev,log.st_ino,log.st_size))
+            self.assertEqual(tuple(int.from_bytes(record[i:i+8], 'big') for i in (8,16,24,32,40)),
+                             (anchors.get(path, 10),1,log.st_dev,log.st_ino,log.st_size))
             self.assertIn(origin.encode(), record); self.assertIn(wire.ME['id'].encode(), record)
         return True
 
@@ -330,7 +371,7 @@ finally: os.close(fd)
         self.run_receive(True)
 
     def test_receive(self):
-        self.run_receive(False, slow_boot=True, extra_channels=tuple(f'#bulk{i:02}' for i in range(64)))
+        self.run_receive(False, slow_boot=True, extra_channels=tuple(f'#bulk{i:02}' for i in range(90)))
 
     def test_default_root(self):
         self.run_receive(False, default_root=True)
@@ -376,7 +417,8 @@ finally: os.close(fd)
                 return ('[1970-01-01T00:00:00.123Z] ' + ('notice' if target == '$server' else 'privmsg') + ' sender="sender" body="row' + str(ident) + '"\n').encode()
             expected = {n + '/' + ('' if t == '$server' else ('@' + t.lower() if t in ('Peer', 'Other') else t) + '/') + 'out': b'' if t == '#aquiet' else line(t, 10) for n, t in SCOPES if t != CHANNEL}
             expected[CHANNEL_LOG] = line(CHANNEL, 10)
-            expected.update({f'one/{channel}/out': line(channel, 10) for channel in extra_channels})
+            expected.update({f'one/{channel}/out': line(channel, 49) for channel in extra_channels})
+            anchors = {f'one/{channel}/out': 49 for channel in extra_channels}
             try:
                 with self.fixture(slow_boot=slow_boot, extra_channels=extra_channels) as (state, origin, _):
                     root_args = [] if default_root else ['-d', str(root)]
@@ -404,7 +446,7 @@ finally: os.close(fd)
                                 self.assertEqual(fcntl.fcntl(write_fd, fcntl.F_GETFL), original_flags)
                                 saturated = True
                             state['release'].set()
-                        if not challenged and self.checkpoint_barrier(root, expected, origin):
+                        if not challenged and self.checkpoint_barrier(root, expected, origin, anchors):
                             self.assertFalse(self.lock_available(root), 'owner lost root lease')
                             print(f'OBSERVED {len(expected)} exact outputs and their checkpoints; root held and fresh LIVE35 armed', flush=True)
                             challenged = True; challenge_end = time.monotonic() + 1.5
@@ -426,7 +468,11 @@ finally: os.close(fd)
                         transcript = drain_pty(master, transcript, end, cap=262144)
                         for diagnostic in (b'HTTPS topology: timeout', b'HTTPS topology: malformed-topology',
                                            b'WebSocket setup: timeout', b'account window planning failed',
-                                           b'WebSocket startup: limit', b'WebSocket startup: timeout'):
+                                           b'WebSocket startup: limit', b'WebSocket startup: timeout',
+                                           b'WebSocket startup: join-rejected',
+                                           b'account history recovery failed (history route mismatch)',
+                                           b'account history recovery failed (history limit exceeded)',
+                                           b'account deadline exceeded'):
                             if diagnostic in transcript:
                                 self.fail('production startup failed: ' + diagnostic.decode())
                         self.fail('production owner exited before completing receive')
@@ -449,7 +495,7 @@ finally: os.close(fd)
                 self.assertFalse((root / '.gin.credentials').exists())
                 expected[CHANNEL_LOG] += line(CHANNEL, 35) + line(CHANNEL, 40)
                 self.assertEqual({str(p.relative_to(root)): p.read_bytes() for p in root.rglob('out')}, expected)
-                self.assertTrue(self.checkpoint_barrier(root, expected, origin))
+                self.assertTrue(self.checkpoint_barrier(root, expected, origin, anchors))
                 for p in root.rglob('*'):
                     st = p.lstat(); self.assertEqual(stat.S_IMODE(st.st_mode), 0o700 if stat.S_ISDIR(st.st_mode) else 0o600)
                     if stat.S_ISREG(st.st_mode):

@@ -28,6 +28,8 @@ struct gin_account_registry_delta {
 };
 enum gin_account_registry_code gin_account_registry_new(const struct gin_topology *,
     const struct gin_account_registry_scope *, struct gin_account_registry **);
+enum gin_account_registry_code gin_account_registry_new_with_network_topics(const struct gin_topology *,
+    const struct gin_account_registry_scope *, int network_topics, struct gin_account_registry **);
 void gin_account_registry_free(struct gin_account_registry *);
 const struct gin_account_registry_scope *gin_account_registry_scope(const struct gin_account_registry *);
 size_t gin_account_registry_network_count(const struct gin_account_registry *);

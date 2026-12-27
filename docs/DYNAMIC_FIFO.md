@@ -52,6 +52,10 @@ Other windows remain serviced, and existing paths, descriptors, bytes and
 parser buffers are retained. The controlled cold/focused history compositions
 apply these same changes while fetching history.
 
+Grappa can replay failed, kicked and invited states on the user topic for
+channels absent from the joined inventory. Gin accepts those validated events
+for a known network without creating a local window or granting input authority.
+
 PART conservatively suspends a known target channel before its preflight and
 again after its actual terminal result, including failure/uncertainty. A
 `joined` processed during PART cannot authorize later input using pre-PART

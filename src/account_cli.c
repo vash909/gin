@@ -3,6 +3,7 @@
 #include "account_owner.h"
 #include "interactive_login.h"
 #include "gin_session.h"
+#include "connect_values.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -81,6 +82,7 @@ int gin_account_cli(int argc, char **argv)
     int diagnostic_failed = 0;
     const char *failure = "gin: account initialization failed\n";
     const char *connection_phase = "WebSocket startup", *connection_error = NULL;
+    const char *history_error = NULL;
     char origin[GIN_SESSION_ORIGIN_MAX + 1u];
     struct gin_credential credential = {0};
     struct gin_connect_settings settings = {0};
@@ -171,6 +173,14 @@ int gin_account_cli(int argc, char **argv)
     if (account_stop) { result = 0; goto cleanup; }
     failure = "gin: account window planning failed\n";
     planning = gin_account_plan_new(topology, "#&+!", credential.subject_name, &plan);
+    if (planning == GIN_ACCOUNT_PLAN_LIMIT ||
+        (planning == GIN_ACCOUNT_PLAN_OK &&
+         gin_account_plan_topic_count(plan) > GIN_WS_DEFAULT_SERVER_TOPICS)) {
+        /* Network-level connection-state events are unused by account mode. */
+        gin_account_plan_free(plan); plan = NULL;
+        planning = gin_account_plan_new_with_network_topics(topology, "#&+!",
+                                                           credential.subject_name, 0, &plan);
+    }
     if (planning != GIN_ACCOUNT_PLAN_OK) {
         if (planning == GIN_ACCOUNT_PLAN_LIMIT)
             failure = "gin: account window planning failed (subscription limit)\n";
@@ -197,7 +207,11 @@ int gin_account_cli(int argc, char **argv)
     quarantined = owner.quarantined;
     switch (owner.code) {
     case GIN_ACCOUNT_OWNER_INPUT: failure = "gin: unsupported or invalid account FIFO record\n"; break;
-    case GIN_ACCOUNT_OWNER_HISTORY: failure = "gin: account history recovery failed\n"; break;
+    case GIN_ACCOUNT_OWNER_HISTORY:
+        failure = "gin: account history recovery failed\n";
+        if (owner.focused != GIN_HISTORY_OK) history_error = gin_history_error(owner.focused);
+        else if (owner.history.code != GIN_HISTORY_OK) history_error = gin_history_error(owner.history.code);
+        break;
     case GIN_ACCOUNT_OWNER_OUTPUT: failure = "gin: account output or checkpoint failed\n"; break;
     case GIN_ACCOUNT_OWNER_DISPATCH: failure = "gin: account event routing failed\n"; break;
     case GIN_ACCOUNT_OWNER_RECEIVE:
@@ -227,6 +241,8 @@ no_policy:
     if (result && !diagnostic_failed) {
         if (connection_error) fprintf(stderr, "gin: account connection failed (%s: %s)\n",
                                       connection_phase, connection_error);
+        else if (history_error) fprintf(stderr, "gin: account history recovery failed (%s)\n",
+                                        history_error);
         else if (failure) fputs(failure, stderr);
         else fprintf(stderr, "gin: account discovery failed (%s: %s)\n",
                      discovery_phase(discovery.phase), discovery_error(discovery));

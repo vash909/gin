@@ -11,15 +11,15 @@ struct gin_history_recovery {
     int64_t live_ids[GIN_HISTORY_LIVE_ROWS_MAX];
 };
 
-enum gin_history_code gin_history_recovery_new(const struct gin_history_scope *scope,
-    int64_t anchor, unsigned page_limit, uint64_t now_ms,
+enum gin_history_code gin_history_recovery_new_until(const struct gin_history_scope *scope,
+    int64_t anchor, unsigned page_limit, uint64_t now_ms, uint64_t deadline_ms,
     struct gin_history_recovery **out)
 {
     struct gin_history_recovery *r;
     enum gin_history_code code;
     if (!out || *out || anchor < 0 || !page_limit ||
         page_limit > GIN_HISTORY_PAGE_ROWS_MAX ||
-        now_ms > UINT64_MAX - GIN_HISTORY_ATTEMPT_MS_MAX)
+        now_ms >= deadline_ms)
         return GIN_HISTORY_INVALID;
     code = gin_history_scope_check(scope);
     if (code != GIN_HISTORY_OK) return code;
@@ -33,9 +33,18 @@ enum gin_history_code gin_history_recovery_new(const struct gin_history_scope *s
     r->status.owned_bytes = gin_history_page_owned_bytes(r->view);
     r->page_limit = page_limit;
     r->last_ms = now_ms;
-    r->deadline = now_ms + GIN_HISTORY_ATTEMPT_MS_MAX;
+    r->deadline = deadline_ms;
     *out = r;
     return GIN_HISTORY_OK;
+}
+enum gin_history_code gin_history_recovery_new(const struct gin_history_scope *scope,
+    int64_t anchor, unsigned page_limit, uint64_t now_ms,
+    struct gin_history_recovery **out)
+{
+    if (now_ms > UINT64_MAX - GIN_HISTORY_ATTEMPT_MS_MAX)
+        return GIN_HISTORY_INVALID;
+    return gin_history_recovery_new_until(scope, anchor, page_limit, now_ms,
+        now_ms + GIN_HISTORY_ATTEMPT_MS_MAX, out);
 }
 void gin_history_recovery_free(struct gin_history_recovery *r)
 {

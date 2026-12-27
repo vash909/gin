@@ -89,7 +89,8 @@ static enum gin_connect_code receive_new(const struct gin_connect_settings *s,
     a=calloc(1,sizeof(*a)); if (!a) return GIN_CONNECT_NOMEM;
     a->hot=chantypes!=NULL;
     if (chantypes) strcpy(a->chantypes,chantypes);
-    code=gin_connect_new(s,c,subs,count,receive_frame,a,&a->native);
+    code=gin_account_plan_has_network_topics(p)?gin_connect_new(s,c,subs,count,receive_frame,a,&a->native):
+        gin_connect_new_explicit(s,c,subs,count,receive_frame,a,&a->native);
     if (code) goto fail;
     strcpy(a->origin,c->origin); strcpy(a->subject_id,c->subject_id); strcpy(a->subject_name,c->subject_name);
     a->identity.origin=a->origin; a->identity.subject_id=a->subject_id; a->identity.subject_name=a->subject_name;

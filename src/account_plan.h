@@ -1,6 +1,7 @@
 #ifndef GIN_ACCOUNT_PLAN_H
 #define GIN_ACCOUNT_PLAN_H
 #include "gin_connect.h"
+#define GIN_ACCOUNT_STANDARD_TOPICS 64u
 /* Private pure inventory projection, NOT runtime wiring or send authority.
  * Requires complete known queries and an authenticated public subject topic
  * label, never a UUID/bearer. No remote I/O, attachment, JOIN, FS or logging.
@@ -22,6 +23,10 @@ enum gin_account_plan_code {
 };
 enum gin_account_plan_code gin_account_plan_new(const struct gin_topology *,
     const char *chantypes, const char *subject_topic_name, struct gin_account_plan **);
+enum gin_account_plan_code gin_account_plan_new_with_network_topics(const struct gin_topology *,
+    const char *chantypes, const char *subject_topic_name, int network_topics,
+    struct gin_account_plan **);
+int gin_account_plan_has_network_topics(const struct gin_account_plan *);
 void gin_account_plan_free(struct gin_account_plan *);
 size_t gin_account_plan_network_count(const struct gin_account_plan *);
 size_t gin_account_plan_window_count(const struct gin_account_plan *);
@@ -33,4 +38,6 @@ const struct gin_topology_window *gin_account_plan_window_at(const struct gin_ac
  * and status. List itself is deduplicated by actual Native topic, not path. */
 const struct gin_connect_subscription *gin_account_plan_subscriptions(const struct gin_account_plan *, size_t *count);
 size_t gin_account_plan_topic_count(const struct gin_account_plan *);
+/* Bounded startup and cold-history allowance based on the complete topic plan. */
+unsigned gin_account_plan_startup_ms(const struct gin_account_plan *);
 #endif

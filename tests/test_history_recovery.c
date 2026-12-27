@@ -191,8 +191,22 @@ static void defensive_rows_and_alloc(void)
     gin_history_page_free(p); gin_history_recovery_free(r);
 }
 #endif
+static void owner_deadline(void)
+{
+    struct gin_history_recovery *r = NULL;
+    struct gin_history_request request;
+    CHECK(gin_history_recovery_new_until(&scope, 0, 50, 100, 100, &r) == GIN_HISTORY_INVALID);
+    CHECK(r == NULL);
+    CHECK(gin_history_recovery_new_until(&scope, 0, 50, 100, 300100, &r) == GIN_HISTORY_OK);
+    CHECK(gin_history_recovery_next(r, 60100, &request) == GIN_HISTORY_OK);
+    CHECK(gin_history_recovery_next(r, 300099, &request) == GIN_HISTORY_OK);
+    CHECK(gin_history_recovery_next(r, 300100, &request) == GIN_HISTORY_DEADLINE);
+    gin_history_recovery_free(r);
+}
+
 int main(void) {
     initial(); overlap(); clocks_and_scope(); caps();
+    owner_deadline();
 #ifdef GIN_HISTORY_RECOVERY_WHITEBOX
     defensive_rows_and_alloc();
 #endif

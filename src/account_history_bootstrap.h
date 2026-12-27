@@ -11,10 +11,12 @@
  * Standalone calls preserve the baseline. With an owner, only an appended
  * row matching the last accepted REST ID advances the checkpoint. The
  * unknown-before flag is preserved, including across restart.
- * One monotonic 60s episode; <=128 destinations, 16 pages each, round robin.
+ * One monotonic 60s episode, or the owner's existing cold-start deadline.
+ * Up to 128 destinations and 16 pages per destination, round robin.
  * Conservative preallocation admission includes old + incoming + replacement;
- * LIMIT is incomplete, never eviction. 4096 rows/8MiB and 512 live identities
- * aggregate, not RSS: raw HTTP <=1MiB, DOM, account 576-row/2MiB queue, bounded render,
+ * LIMIT is incomplete, never eviction. The aggregate budget is 4096 rows/8MiB,
+ * or 32768 rows/32MiB for an owner with more than 64 topics. Both admit at most
+ * 512 live identities. Raw HTTP <=1MiB, DOM, account 576-row/2MiB queue, bounded render,
  * fixed coordinator/recovery bookkeeping and recovery stack refs are separate.
  * Initial ID-less/lifecycle records fail closed as UNSUPPORTED; prior output
  * stays committed. Retained destination-scoped pages dedup later live overlap.
@@ -62,6 +64,7 @@ struct gin_account_history_bootstrap_owner {
  void *opaque;
  enum gin_history_code (*lifecycle)(void *,const struct gin_account_destination *,
                                   const struct gin_account_window_change *);
+ uint64_t deadline_ms; /* Absolute cold-start deadline, or zero for the default. */
 };
 struct gin_account_history_bootstrap_result gin_account_history_bootstrap_controlled(
  const struct gin_account_history_bootstrap_input *,

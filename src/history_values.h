@@ -30,4 +30,8 @@ enum gin_history_code gin_history_copy_rows(const struct gin_history_scope *scop
     const struct gin_history_row *const *rows, size_t count,
     enum gin_history_source source, const struct gin_history_request *request,
     struct gin_history_page **out);
+/* Account bootstrap shares its owner-controlled deadline across destinations. */
+enum gin_history_code gin_history_recovery_new_until(const struct gin_history_scope *,
+    int64_t anchor, unsigned page_limit, uint64_t now_ms, uint64_t deadline_ms,
+    struct gin_history_recovery **out);
 #endif

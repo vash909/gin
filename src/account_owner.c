@@ -330,7 +330,8 @@ static int recover_history(struct owner *o)
  const struct gin_account_owner_input *in=o->in;
  struct gin_http_control control={boundary,o,0};
  struct gin_account_history_bootstrap_input b={o->receiver,o->dispatcher,o->output,in->plan,in->topology,&in->settings->http,&in->settings->policy,in->credential,in->chantypes,in->encryption,&control};
- struct gin_account_history_bootstrap_owner owner={&o->scope,bootstrap_inventory,bootstrap_live,o,lifecycle_change};
+ struct gin_account_history_bootstrap_owner owner={&o->scope,bootstrap_inventory,bootstrap_live,o,
+   lifecycle_change,o->starting?o->deadline:0};
  o->result.history=gin_account_history_bootstrap_controlled(&b,&owner);
  o->result.cleanup_failed|=o->result.history.cleanup_failed;
  o->result.quarantined|=o->result.history.quarantined;
@@ -447,6 +448,7 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
  struct gin_account_destination destinations[GIN_CONNECT_TOPICS_MAX];
  struct gin_input parsers[GIN_CONNECT_TOPICS_MAX];
  unsigned wait=0;size_t nc,wc,i,j,count=0,sweep,input_cursor=0;
+ unsigned startup_ms;
  int reconnected = 0;
  uint64_t query_pending=0;
  memset(&o,0,sizeof(o));o.in=in;o.starting=1;o.result.code=GIN_ACCOUNT_OWNER_INVALID;
@@ -457,11 +459,12 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
     (in->liveness && in->liveness->max_retries)) return o.result;
  o.result.code=GIN_ACCOUNT_OWNER_OK;
  if(boundary(&o,&wait)) goto done;
- if(o.now>UINT64_MAX-60000u) {o.result.code=GIN_ACCOUNT_OWNER_CLOCK;goto done;}
- o.deadline=o.now+60000u;
+ startup_ms=gin_account_plan_startup_ms(in->plan);
+ if(o.now>UINT64_MAX-startup_ms) {o.result.code=GIN_ACCOUNT_OWNER_CLOCK;goto done;}
+ o.deadline=o.now+startup_ms;
  /* The facade's one-shot start has three synchronous transfers (config, /me,
   * upgrade), without a controlled-start entrypoint. Conserve the aggregate
-  * allowance across all three, rather than granting 60 seconds to each.
+  * allowance across all three.
   * Stop is checked on either side, not inside that borrowed legacy API. */
  settings=*in->settings;
  if(boundary(&o,&wait)) goto done;
@@ -512,7 +515,10 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
  {const struct gin_account_identity *id=gin_account_receive_identity(receiver);
   o.scope.origin=id->origin;o.scope.subject_uuid=id->subject_id;o.scope.topic_subject=id->subject_name;
   o.scope.chantypes=in->chantypes;o.scope.epoch=gin_account_receive_epoch(receiver);
-  if(gin_account_registry_new(in->topology,&o.scope,&o.registry)!=GIN_ACCOUNT_REGISTRY_OK) {o.result.code=GIN_ACCOUNT_OWNER_DISPATCH;goto done;}
+  if(gin_account_registry_new_with_network_topics(in->topology,&o.scope,
+      gin_account_plan_has_network_topics(in->plan),&o.registry)!=GIN_ACCOUNT_REGISTRY_OK) {
+   o.result.code=GIN_ACCOUNT_OWNER_DISPATCH;goto done;
+  }
   o.scope=*gin_account_registry_scope(o.registry);
   o.result.dispatch=gin_account_dispatch_new_hot(receiver,in->plan,in->topology,o.registry,in->chantypes,in->encryption,&dispatcher);
   o.dispatcher=dispatcher;

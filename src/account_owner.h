@@ -18,7 +18,7 @@ enum gin_account_admission_phase {
  * phase 1 is actual Native READY/drained; phase 2 is completed initial history;
  * phase 3 marks one new QUERY's guarded history/LIVE handoff. These callbacks
  * make its stable parser slot eligible; every read rechecks current authority.
- * Startup has one aggregate 60s episode.
+ * Startup has one aggregate 60s episode (300s above 64 topics).
  * Steady service is bounded per call and runs until stop/terminal/error.
  * Additive inventory has one conserved 60s admission episode, exact subscription
  * ACKs, resource preparation and focused REST/LIVE recovery. Each completed new

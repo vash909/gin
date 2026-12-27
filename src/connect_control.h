@@ -9,6 +9,11 @@ enum gin_connect_code gin_connect_start_controlled(struct gin_connect *,
     struct gin_http_control *);
 enum gin_retry_step gin_connect_retry_controlled(struct gin_connect *,
     struct gin_http_control *);
+/* Account plan with an implicit user topic and precisely the listed topics.
+ * Its listed $server topics provide network evidence for hot query joins. */
+enum gin_connect_code gin_connect_new_explicit(const struct gin_connect_settings *,
+    const struct gin_credential *, const struct gin_connect_subscription *, size_t,
+    gin_connect_frame_fn, void *, struct gin_connect **);
 /* Unexpected cleanup failure is sticky and prohibits reuse. A quarantined
  * connection deliberately retains referenced storage; do not tear down curl
  * global state underneath it. Process restart is required in that anomaly. */

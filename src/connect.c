@@ -33,6 +33,7 @@ struct gin_connect {
     struct gin_credential credential;
     char *origin, *ca;
     struct topic topics[GIN_CONNECT_TOPICS_MAX];
+    int explicit_topics;
     size_t count, pending, offset;
     struct gin_phoenix_bytes outbound;
     enum { WIRE_IDLE, WIRE_APPLICATION, WIRE_HEARTBEAT } writer;
@@ -236,6 +237,18 @@ enum gin_query_code gin_connect_open_query(struct gin_connect *s,
         command.kind != GIN_COMMAND_QUERY) return GIN_QUERY_INVALID;
     network = gin_topology_find_slug(topology, slug);
     if (!network || network->id <= 0) return GIN_QUERY_INVALID;
+    /* A new unbound query would need another subscription after its RPC. */
+    if (s->count >= GIN_WS_DEFAULT_SERVER_TOPICS) {
+        char topic[GIN_WS_TOPIC_CAP];
+        const char *subject = s->topics[0].text + sizeof("grappa:user:") - 1;
+        size_t i;
+        if (gin_ws_topic(subject, slug, nick, topic, sizeof(topic), &n) != GIN_WS_VALUE_OK)
+            return GIN_QUERY_INVALID;
+        for (i = 1; i < s->count; i++)
+            if (s->topics[i].status.state == GIN_CONNECT_TOPIC_JOINED &&
+                !strcmp(s->topics[i].text, topic)) break;
+        if (i == s->count) return GIN_QUERY_LIMIT;
+    }
     if (!deadline(s, &end, (long)timeout_ms)) { (void)fail(s, GIN_CONNECT_CLOCK); return GIN_QUERY_TRANSPORT; }
     refs = s->refs;
     code = gin_phoenix_refs_next(&refs, q.request_ref, sizeof(q.request_ref));
@@ -449,9 +462,10 @@ static enum gin_connect_code add_topic(struct gin_connect *s, const char *networ
     if (target) { strcpy(s->topics[i].target, target); s->topics[i].has_target = 1; }
     return GIN_CONNECT_OK;
 }
-enum gin_connect_code gin_connect_new(const struct gin_connect_settings *settings,
+static enum gin_connect_code new_connection(const struct gin_connect_settings *settings,
     const struct gin_credential *credential, const struct gin_connect_subscription *plan,
-    size_t count, gin_connect_frame_fn callback, void *user, struct gin_connect **out)
+    size_t count, gin_connect_frame_fn callback, void *user, int explicit_topics,
+    struct gin_connect **out)
 {
     struct gin_connect *s;
     size_t i;
@@ -462,9 +476,11 @@ enum gin_connect_code gin_connect_new(const struct gin_connect_settings *setting
         settings->http.connect_ms <= 0 || settings->http.total_ms <= 0 ||
         settings->policy.client_protocol <= 0 || settings->policy.required_server_protocol <= 0 ||
         settings->join_ms <= 0 || settings->join_ms > INT_MAX) return GIN_CONNECT_INVALID;
+    if (explicit_topics && count >= GIN_WS_DEFAULT_SERVER_TOPICS) return GIN_CONNECT_LIMIT;
     s = calloc(1, sizeof(*s));
     if (!s) return GIN_CONNECT_NOMEM;
     s->settings = *settings; s->credential = *credential;
+    s->explicit_topics = explicit_topics;
     s->origin = strdup(settings->http.origin);
     if (settings->http.ca_file) s->ca = strdup(settings->http.ca_file);
     if (!s->origin || (settings->http.ca_file && !s->ca) ||
@@ -476,12 +492,20 @@ enum gin_connect_code gin_connect_new(const struct gin_connect_settings *setting
     c = add_topic(s, NULL, NULL);
     for (i = 0; i < count && c == GIN_CONNECT_OK; i++) {
         if (!plan[i].network) { c = GIN_CONNECT_INVALID; break; }
-        c = add_topic(s, plan[i].network, NULL);
-        if (c == GIN_CONNECT_OK && plan[i].target) c = add_topic(s, plan[i].network, plan[i].target);
+        if (!explicit_topics && plan[i].target) c = add_topic(s, plan[i].network, NULL);
+        if (c == GIN_CONNECT_OK) c = add_topic(s, plan[i].network, plan[i].target);
     }
     if (c != GIN_CONNECT_OK) { gin_connect_free(s); return c; }
     *out = s; return GIN_CONNECT_OK;
 }
+enum gin_connect_code gin_connect_new(const struct gin_connect_settings *settings,
+    const struct gin_credential *credential, const struct gin_connect_subscription *plan,
+    size_t count, gin_connect_frame_fn callback, void *user, struct gin_connect **out)
+{ return new_connection(settings,credential,plan,count,callback,user,0,out); }
+enum gin_connect_code gin_connect_new_explicit(const struct gin_connect_settings *settings,
+    const struct gin_credential *credential, const struct gin_connect_subscription *plan,
+    size_t count, gin_connect_frame_fn callback, void *user, struct gin_connect **out)
+{ return new_connection(settings,credential,plan,count,callback,user,1,out); }
 enum gin_connect_code gin_connect_replan_closed(struct gin_connect *s,
     const struct gin_connect_subscription *plan, size_t count)
 {
@@ -495,8 +519,8 @@ enum gin_connect_code gin_connect_replan_closed(struct gin_connect *s,
         s->query.outcome != GIN_QUERY_NONE || (!plan && count))
         return GIN_CONNECT_INVALID;
     if (count > GIN_CONNECT_TOPICS_MAX) return GIN_CONNECT_LIMIT;
-    code = gin_connect_new(&s->settings, &s->credential, plan, count,
-        NULL, NULL, &replacement);
+    code = new_connection(&s->settings, &s->credential, plan, count,
+        NULL, NULL, s->explicit_topics, &replacement);
     if (code != GIN_CONNECT_OK) return code;
     memcpy(s->topics, replacement->topics, sizeof(s->topics));
     s->count = replacement->count;
@@ -574,11 +598,12 @@ enum gin_connect_code gin_connect_subscribe_query_live(struct gin_connect *s,
     subject = s->topics[0].text + sizeof(prefix)-1;
     if (gin_ws_topic(subject, NULL, NULL, root, sizeof(root), &n) != GIN_WS_VALUE_OK ||
         strcmp(root, s->topics[0].text)) return GIN_CONNECT_SCOPE;
-    vc = gin_ws_topic(subject, slug, NULL, network, sizeof(network), &n);
+    vc = gin_ws_topic(subject, slug, s->explicit_topics ? "$server" : NULL,
+        network, sizeof(network), &n);
     if (vc != GIN_WS_VALUE_OK) return vc == GIN_WS_VALUE_LIMIT ? GIN_CONNECT_LIMIT : GIN_CONNECT_INVALID;
     for (i = 0; i < s->count; i++)
         if (!strcmp(network, s->topics[i].text) && s->topics[i].has_network &&
-            !s->topics[i].has_target && !strcmp(slug, s->topics[i].network) &&
+            s->topics[i].has_target == s->explicit_topics && !strcmp(slug, s->topics[i].network) &&
             s->topics[i].status.state == GIN_CONNECT_TOPIC_JOINED &&
             s->topics[i].status.join_ref && s->topics[i].ref[0]) found = 1;
     if (!found) return GIN_CONNECT_SCOPE;
@@ -599,7 +624,8 @@ enum gin_connect_code gin_connect_subscribe_query_live(struct gin_connect *s,
             !s->topics[i].status.join_ref || !s->topics[i].ref[0]) return GIN_CONNECT_SCOPE;
         *source_out = i; return GIN_CONNECT_OK;
     }
-    if (s->count >= GIN_CONNECT_TOPICS_MAX) return GIN_CONNECT_LIMIT;
+    if (s->count >= (s->explicit_topics ? GIN_WS_DEFAULT_SERVER_TOPICS : GIN_CONNECT_TOPICS_MAX))
+        return GIN_CONNECT_LIMIT;
     refs = s->refs;
     if (gin_phoenix_refs_next(&refs, staged.ref, sizeof(staged.ref)) != GIN_PHOENIX_OK)
         return GIN_CONNECT_LIMIT;

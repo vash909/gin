@@ -120,6 +120,8 @@ use the same origin and root and authenticate again. Keep the persistent
 
 Gin saves the last confirmed REST ID only after appending the matching row
 from a drained history batch. A higher live ID cannot advance that checkpoint.
+Account plans above 64 WebSocket topics fetch up to 100 rows per history page
+and can stage up to 32,768 rows and 32 MiB across windows during recovery.
 If you upgrade from a build that left the checkpoint at zero, the first
 catch-up can repeat older messages. Gin preserves the originals.
 
@@ -130,8 +132,12 @@ cannot prove delivery or rule out a duplicate tail.
 
 After login, Gin allows up to 5 seconds to connect, 15 seconds per request,
 and 10 seconds for each WebSocket topic to acknowledge a subscription.
-Discovery and startup each have a 60-second deadline. The 128-subscription
-limit includes account, network, status, own-nick and conversation topics.
+Discovery has a 60-second deadline. The subsequent startup, including initial
+history, has a 60-second deadline through 64 topics and 300 seconds above that.
+The 128-subscription local limit includes account, network, status, own-nick
+and conversation topics. If the full plan would exceed Phoenix's default of
+100 topics, Gin omits unused network-level event topics. Status and conversation
+subscriptions remain in the plan.
 If startup fails, record the phase printed by Gin. For a history error, check
 server availability and plaintext compatibility. For an output or
 checkpoint error, stop all owners and inspect the private tree before
