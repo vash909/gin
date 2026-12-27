@@ -1,6 +1,6 @@
-.TH GIN 1 "November 2026" "gin 0.1.0-dev" "User Commands"
+.TH GIN 1 "December 2026" "gin 0.1.0-dev" "User Commands"
 .SH NAME
-gin \- initialize local files or connect a selected Grappa window
+gin \- read and send Grappa messages through files and named pipes
 .SH SYNOPSIS
 .B gin SERVER USER
 .RB [ \-d " ROOT"]
@@ -33,15 +33,11 @@ gin \- initialize local files or connect a selected Grappa window
 .RB [ \-T " CHANTYPES"]
 .SH DESCRIPTION
 .B gin
-is an independent C99/POSIX file/FIFO frontend skeleton for Grappa's
-REST resources and Phoenix Channels events. It is not an IRC client.
-Local init/check/run remain unchanged. Separate connect/connect-check and
-credential-import commands provide verified HTTPS/WSS startup and live selected-
-window plaintext reception with FIFO SEND/JOIN/PART/QUERY. The 18.4 development
-candidate integrates heartbeat, finite reconnect, bounded history and automatic
-restart checkpoints; qualification is pending, not shipped 18.4 completion.
-E2EE remains deferred; this is not a beta. Live Grappa
-interoperability is unqualified.
+runs in the foreground and connects to Grappa over verified HTTPS and WSS.
+Read incoming plaintext records from each window's out file and write
+newline-terminated messages to its in pipe.
+Use an existing Grappa account with a configured network.
+End-to-end encryption is unsupported.
 .SS Account invocation
 .B gin SERVER USER
 .RB [ \-d " ROOT"]
@@ -233,7 +229,7 @@ An empty root, ASCII controls/DEL or more than 4095 bytes is invalid.
 Dot components and repeated slashes are accepted.
 .TP
 .BI \-n " NETWORK"
-A nonempty Grappa network slug, restricted in this skeleton to ASCII
+A nonempty Grappa network slug, restricted to ASCII
 letters, digits, underscore and hyphen, at most 255 bytes.
 Network spelling and case are preserved, not inferred from an IRC network name.
 In filenames, lowercase letters, digits, underscore and hyphen stay literal;
@@ -395,6 +391,24 @@ No protection against same-UID namespace replacement or an untrusted parent
 renaming/replacing the root is claimed. There is no power-loss durability or
 transactional recovery guarantee, and init leaves no writer running.
 .SH EXAMPLES
+.SS Account session
+Replace the origin and username, then leave gin running.
+.nf
+umask 077
+gin https://grappa.example.invalid alice \-d "$HOME/gin-account"
+.fi
+.PP
+In another terminal, choose a joined plaintext channel.
+This example sends one message to #lobby on network one.
+.nf
+room="$HOME/gin-account/one/lobby"
+test \-p "$room/in" && printf '%s\en' 'Hello!' > "$room/in"
+tail \-f "$room/out"
+.fi
+.PP
+A pipe write can block without a reader.
+Check the remote result before repeating a message.
+.SS Offline initialization
 .nf
 gin init \-d ./chat \-n azzurra \-c '#grappa'
 gin init \-d ./chat \-n azzurra \-c grappa
@@ -417,13 +431,10 @@ options, or unknown command. Validation completes before output-tree mutation.
 CLI syntax is checked before the explicit file, then effective settings; an
 unreadable explicit file returns 1 even if effective settings would be missing.
 .SH LIMITATIONS
-The installed native CLI includes connect, connect-check, and credential-import
-with verified HTTPS discovery, stored-origin/account-identity checks, and
-/boot plus root-first WSS subscriptions under the connected owner; native
-Phoenix codec and authentication are implemented APIs. Selected-window live
-plaintext projection and FIFO message/control sending are wired in;
-finite reconnection, bounded history and automatic restart checkpoints are
-integrated in the 18.4 candidate, not yet fully qualified. E2EE remains deferred.
+History recovery is bounded. An incoming tail may appear twice.
+One account restart failed during live testing against Grappa 1.7.0.
+Both messages remained on disk. The cause is still unknown.
+.PP
 .B gin run
 remains local-only with unsupported sending.
 .PP

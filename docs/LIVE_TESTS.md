@@ -1,9 +1,12 @@
 # Opt-in live plaintext smoke and candidate evidence
 
-This is a development workflow, not a runtime Python dependency, a release
-announcement, or permission to contact a server. Default tests and CI use local
-fixtures only. Never put live credentials, account identities or private server
-logs in the repository, CI, issues or pull requests.
+This page covers the earlier **selected-window** workflow. For account login,
+channel and private message receipts, and the failed restart, see the
+[Grappa 1.7.0 account record](COMPATIBILITY.md).
+
+Default tests and CI use local fixtures only. Obtain explicit permission
+before live testing. Keep credentials, account identities and private logs
+out of the repository, CI, issues and pull requests.
 
 ## Operator prerequisites
 
@@ -96,8 +99,8 @@ The later opt-in development driver and its offline guards have separate evidenc
 these additions must not be attributed retroactively to that earlier full matrix.
 
 This is **candidate evidence**, not a completed milestone or release record.
-Current-candidate native FreeBSD/required CI and final publication remain separate
-acceptance items. Cleanup received accepted channel removals, then its first
+The [later PR checks](../ROADMAP.md) apply to a different revision.
+Cleanup received accepted channel removals, then its first
 readback timed out; a fresh read-only observation verified zero scenario-owned
 channels still joined and unchanged unrelated membership. No removal was replayed.
 An empty test query window was retained because closing it is outside the minimal

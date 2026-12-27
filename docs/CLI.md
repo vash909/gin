@@ -2,28 +2,28 @@
 
 ## Choosing an interface
 
-The separate connected `connect`, read-only `connect-check` and private
-`credential-import` commands use a different settings format. See
-[operational startup/session](SESSION.md) for the complete grammar, private
-store selection, C36/R36 policy, readiness/operation pipes and cooperative
-cancellation limits. The 18.4 development candidate receives selected-window
-logs, dispatches FIFO SEND/JOIN/PART/QUERY and drives finite reconnect, bounded
-history catch-up and automatic private checkpoints. Qualification remains
-pending; outgoing commands are never automatically replayed. Local `run`
-remains offline.
+| Command | Purpose |
+| --- | --- |
+| [`gin SERVER USER`](ACCOUNT.md) | Run an account with a hidden terminal login and an in-memory bearer. |
+| [`gin connect`](SESSION.md) | Run one selected window with a private stored credential. |
+| [`gin connect-check`](SESSION.md) | Validate selected-window settings offline. |
+| [`gin credential-import`](SESSION.md) | Enroll a bearer from a private file for selected-window use. |
+| `gin check`, `gin init`, `gin run` | Validate local settings, prepare a local tree or read local FIFO input offline. |
 
-The separate account invocation `gin SERVER USER [-d ROOT] [-a CA_FILE] [-E]` uses
-a hidden controlling-terminal password prompt, an in-memory bearer and
-[dynamic FIFO routing/lifecycle](DYNAMIC_FIFO.md). Network FIFOs accept closed
-controls; admitted window FIFOs additionally accept plaintext messages and
-literal slash escaping. A malformed/unsupported account FIFO record exits 1
-with a fixed payload-free error after root release. History, input authority
-and actual operation receipts remain distinct; no outgoing mutation is retried.
+## Account options
 
-The optional trailing `-E` requires a nonblocking stdin pipe read end. EOF requests a cooperative stop. Data on this pipe is an error. Without this option the account owner ignores stdin.
+```text
+gin SERVER USER [-d ROOT] [-a CA_FILE] [-E]
+```
 
-See the [account workflow](ACCOUNT.md) for a local installation check, examples,
-restart limits and recovery after an interrupted write.
+Use a Grappa HTTPS origin and a separate account root (default `./irc`).
+Supply a private CA file with `-a` if needed. The trailing `-E` requires
+a nonblocking stdin pipe read end. EOF requests a cooperative stop. Data on
+this pipe is an error. Without this option Gin ignores stdin.
+
+See [account FIFO routing](DYNAMIC_FIFO.md) for input permissions. Malformed
+or unsupported records exit with status 1 and a payload-free diagnostic
+after root release. Outgoing operations are never automatically replayed.
 
 ## Local commands (unchanged)
 

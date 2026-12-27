@@ -1,12 +1,5 @@
 # Bounded REST/TLS adapter
 
-The [verified-WSS native connection API](CONNECT.md) provides root-first
-subscriptions through libcurl >=8.23.0. The [production session owner](SESSION.md)
-composes verified startup and live selected-window plaintext reception in the
-CLI, including FIFO send/control, native liveness and bounded history/restart
-recovery in the 18.4 development candidate. Qualification remains pending; no
-live Grappa interoperability or E2EE is claimed.
-
 ## Actual scope
 
 `include/gin_http.h` and `src/http.c` provide a synchronous, length-aware

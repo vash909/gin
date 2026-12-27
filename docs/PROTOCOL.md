@@ -2,12 +2,10 @@
 
 ## Status and pinned reference
 
-This is a pinned implementation guide, not live Grappa qualification. The
-repository provides local CLI/filesystem initialization, local-only `run` and a
-separate [production startup owner](SESSION.md) that enrolls private credentials
-and establishes verified correlated subscriptions with live selected-window
-plaintext projection and bounded FIFO SEND/JOIN/PART/QUERY composition. It
-does not reconnect, recover history or implement E2EE. The
+This guide describes the pinned contract. See [compatibility](COMPATIBILITY.md)
+for live observations and release limits. The [account](ACCOUNT.md) and
+[selected-window](SESSION.md) workflows use verified transport, FIFO controls,
+plaintext output and bounded recovery. E2EE remains deferred. The
 [bounded HTTP/TLS API](HTTP.md) remains synchronous outside callbacks. The isolated
 [HTTP discovery and gated-auth APIs](DISCOVERY.md) perform fresh preflights.
 The isolated [connection API](CONNECT.md) now implements verified WSS and
@@ -69,10 +67,9 @@ The examples are small constructed wire illustrations, not captured sessions.
 
 Gin's connected owner and credential-import fix **C=36 and R=36** for the
 implemented receive subset: `/boot` plus protocol-36 `dm_with` routing evidence.
-This is a conservative pre-beta policy, not a claim that every feature through
-36 is wired in, a copy of captured current63, or live interoperability evidence.
-In particular, native history APIs are not connected recovery. Standalone native
-APIs still require explicit caller policy. Track three separate values:
+The pinned server advertises protocol 63. Gin implements a subset of the
+features through 36. Standalone native APIs require explicit caller policy.
+Track three separate values below.
 
 - Server current protocol `S`, from discovery/join reply.
 - Server minimum accepted client declaration `M`.
@@ -302,8 +299,9 @@ page means visible drain at that request, not complete original history.
 Read cursors, boot heads and ID jumps do not prove processed/delivered continuity;
 there is no retention watermark, server-generation token or atomic REST/WSS cut.
 Caller-owned output/checkpoint policy remains separate, and append-only files
-cannot reorder previously written logs. The connected owner
-does not yet schedule history recovery.
+cannot reorder previously written logs. The [selected-window owner](SESSION.md)
+schedules bounded catch-up. See [focused history](FOCUSED_HISTORY.md) for
+account query admission.
 
 ## Encryption boundary: fail closed
 

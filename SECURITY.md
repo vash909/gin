@@ -1,7 +1,8 @@
 # Security policy
 
-This project is an early development scaffold and is not production-ready.
-No released version is currently supported. Do not use it for sensitive chat.
+Gin is in pre-beta development. No released version is currently supported.
+Use only plaintext test conversations. TLS protects transport while local
+logs remain readable by the account owner. Avoid sensitive chat.
 
 Report vulnerabilities privately through the repository's GitHub security
 advisory reporting feature when available. If unavailable, contact the maintainer
