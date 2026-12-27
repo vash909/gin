@@ -29,9 +29,11 @@ assuming deduplication will save space; there is no silent eviction.
 Only a REST-visible drained batch is appended for the new QUERY. A short page
 is not a server cut or native receive-drained proof. REST pagination, LIVE IDs,
 processing anchors and user read cursors remain separate: a buffered LIVE ID999
-cannot skip REST ID20, and neither is automatically promoted to a safe processing
-anchor. The component preserves the entry's independently supplied anchor and
-UNKNOWN baseline. Append/checkpoint publication remains nontransactional.
+cannot skip REST ID20. The standalone component preserves its supplied
+baseline. Under the account owner, the append of the row matching the
+final REST ID advances the selected checkpoint. Higher buffered live IDs
+retain that value. The unknown-before flag survives. Append and checkpoint
+publication remain separate operations.
 
 Pending metadata always unwinds HTTP and returns the exact caller-owned
 proposal, including same-generation replacements. It is never resolved or

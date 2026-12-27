@@ -131,6 +131,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         joins = 0
         held_join = None
         previous_heartbeat = None
+        joining_marker = False
         try:
             while not srv.stopped.is_set():
                 try:
@@ -194,6 +195,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     elif mode in ("hb-error", "hb-unknown"):
                         reply[4]["status"] = "error" if mode == "hb-error" else "future"
                         self.send(reply)
+                    elif mode == "joining":
+                        # A slow scheduler may deliver several heartbeats before
+                        # the owner sees the barrier. Emit exactly one marker,
+                        # after two replies, so the next event must be noise.
+                        self.send(reply)
+                        if previous_heartbeat is not None and not joining_marker:
+                            self.marker()
+                            joining_marker = True
                     elif mode == "fragment":
                         raw = json.dumps(reply).encode()
                         # Complete JSON prefix still awaits actual WS FIN.
@@ -431,7 +440,12 @@ class LivenessTests(unittest.TestCase):
             state = d.command("until 10000 1")
             self.assertEqual(state["events"], 1, "heartbeat ACK barrier must reach client while JOINING")
             self.assertEqual(state["connection"], 2)
-            self.assertEqual([f[3] for _, f in srv.frames], ["phx_join", "phx_join", "heartbeat"])
+            frames = [f for _, f in srv.frames]
+            self.assertEqual([f[3] for f in frames[:2]], ["phx_join", "phx_join"])
+            pulses = frames[2:]
+            self.assertGreaterEqual(len(pulses), 2)
+            self.assertTrue(all(f[3] == "heartbeat" for f in pulses))
+            self.assertEqual(len({f[1] for f in pulses}), len(pulses))
             # Another unrelated event must not stand in for completed joins.
             srv.actions.put([None, None, ROOT_TOPIC, "event", {"kind": "fixture_noise"}])
             state = d.command("until 10000 2")

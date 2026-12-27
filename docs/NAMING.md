@@ -1,5 +1,18 @@
 # Safe filesystem names
 
+## Account paths
+
+The [account CLI](ACCOUNT.md) uses `gin_account_name_prepare()` from
+`src/account_naming.c`. It restores the leading `#` after encoding a
+hash-prefixed channel. The tables below describe the underlying codec.
+
+| Target | Account session | Selected window or local init |
+| --- | --- | --- |
+| `#Lobby` | `one/#lobby/` | `one/lobby/` |
+| `Bob` | `one/@bob/` | `one/@bob/` |
+
+Keep the two roots separate. Inspect the existing tree before writing.
+
 ## Identity and API
 
 `include/gin_naming.h` and `src/naming.c` define the shared lexical codec.

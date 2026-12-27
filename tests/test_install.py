@@ -36,6 +36,7 @@ with tempfile.TemporaryDirectory(prefix="gin-install-", dir=scratch) as director
             'DynamicFIFO.test_account_shell_exchange',
             'DynamicFIFO.test_beta_restart_prefix',
             'DynamicFIFO.test_beta_reconnect_history',
+            'DynamicFIFO.test_beta_reconnect_gap',
             'DynamicFIFO.test_beta_stop_eof',
         ]),
     ):

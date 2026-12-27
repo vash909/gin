@@ -57,7 +57,9 @@ The default account root is ./irc. A trailing
 .B \-E
 requires a nonblocking, read-only FIFO on standard input. EOF requests
 shutdown and input data is an error. Without this option stdin is ignored.
-A peer close can trigger one reconnect outside admission and pending work.
+A peer close or transient transport I/O failure can trigger one reconnect
+when no admission or operation is pending.
+Gin fetches bounded history again. Previously logged rows may repeat.
 A restart prompts again. If log identity or length disagrees with its checkpoint,
 preserve both and investigate before continuing. An appended line can outlive
 a failed checkpoint update.
@@ -401,7 +403,7 @@ gin https://grappa.example.invalid alice \-d "$HOME/gin-account"
 In another terminal, choose a joined plaintext channel.
 This example sends one message to #lobby on network one.
 .nf
-room="$HOME/gin-account/one/lobby"
+room="$HOME/gin-account/one/#lobby"
 test \-p "$room/in" && printf '%s\en' 'Hello!' > "$room/in"
 tail \-f "$room/out"
 .fi

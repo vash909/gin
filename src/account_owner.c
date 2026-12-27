@@ -18,7 +18,6 @@ struct owner {
  struct gin_account_dispatch *dispatcher;
  struct gin_account_output *output;
  struct gin_account_destination *destinations;
- int64_t *anchors;
  size_t count;
  struct gin_account_registry *registry;
  struct gin_account_sinks *sinks;
@@ -145,7 +144,12 @@ static int drain(struct owner *o)
      o->result.focused=admitted;
      if(!o->result.stopped && o->result.code==GIN_ACCOUNT_OWNER_OK)o->result.code=GIN_ACCOUNT_OWNER_HISTORY;
     } else if(admitted==GIN_HISTORY_OK) {
-    struct gin_account_output_result r=gin_account_output_append(o->output,&d,record,o->anchors[i]);
+    struct gin_checkpoint_progress progress;
+    struct gin_account_output_result r={GIN_CHECKPOINT_INVALID,0,{GIN_CHECKPOINT_INVALID,0,0},0};
+    /* History may have advanced since registration. A live row preserves
+     * the committed anchor, even when its own ID is much higher. */
+    if(!gin_account_output_progress(o->output,&d,&progress))
+     r=gin_account_output_append(o->output,&d,record,progress.anchor);
     o->result.output=r;o->result.cleanup_failed|=r.cleanup_failed;
     if(r.code!=GIN_CHECKPOINT_OK) o->result.code=GIN_ACCOUNT_OWNER_OUTPUT;
     else {o->result.appended++;o->result.terminal=d.terminal;}
@@ -196,7 +200,7 @@ static int resolve_inventory(struct owner *o)
   if(j==nc) {o->result.code=GIN_ACCOUNT_OWNER_DISPATCH;return 1;}
   memset(d,0,sizeof(*d));d->network_index=j;d->window_index=i;d->role=GIN_RENDER_QUERY;
   if(gin_account_output_progress(o->output,d,&progress)) {o->result.code=GIN_ACCOUNT_OWNER_OUTPUT;return 1;}
-  o->anchors[nc+i]=progress.anchor;o->count=nc+i+1;
+  o->count=nc+i+1;
   in->root=o->in->root;in->sinks=o->sinks;in->plan=o->in->plan;
   in->receiver=o->receiver;in->dispatcher=o->dispatcher;in->output=o->output;
   in->registry=o->registry;in->scope=&o->scope;in->generation=o->generation;
@@ -315,6 +319,54 @@ static enum gin_history_code bootstrap_inventory(void *opaque,struct gin_account
 static enum gin_history_code bootstrap_live(void *opaque,const struct gin_account_destination *d,
  const struct gin_history_page *page)
 { return observe_live(opaque,d,page,0); }
+static int retryable_loss(struct owner *o)
+{
+ struct gin_liveness_status status=gin_account_receive_liveness_status(o->receiver);
+ return (o->result.receive==GIN_CONNECT_CLOSED && status.reason==GIN_LIVENESS_REASON_PEER_CLOSE) ||
+        (o->result.receive==GIN_CONNECT_TRANSPORT && status.reason==GIN_LIVENESS_REASON_IO);
+}
+static int recover_history(struct owner *o)
+{
+ const struct gin_account_owner_input *in=o->in;
+ struct gin_http_control control={boundary,o,0};
+ struct gin_account_history_bootstrap_input b={o->receiver,o->dispatcher,o->output,in->plan,in->topology,&in->settings->http,&in->settings->policy,in->credential,in->chantypes,in->encryption,&control};
+ struct gin_account_history_bootstrap_owner owner={&o->scope,bootstrap_inventory,bootstrap_live,o,lifecycle_change};
+ o->result.history=gin_account_history_bootstrap_controlled(&b,&owner);
+ o->result.cleanup_failed|=o->result.history.cleanup_failed;
+ o->result.quarantined|=o->result.history.quarantined;
+ if(o->result.history.code!=GIN_HISTORY_OK || o->result.history.incomplete) {
+  if(o->result.code==GIN_ACCOUNT_OWNER_OK && !o->result.stopped) o->result.code=GIN_ACCOUNT_OWNER_HISTORY;
+  return 1;
+ }
+ return 0;
+}
+
+/* Subscriptions survive a retry, but a focused LIVE handoff belongs to
+ * the old socket. Capture new frames during cold history, then run each
+ * query through the same bounded admission path before enabling its FIFO. */
+static int recover_inventory(struct owner *o)
+{
+ size_t i,total=gin_account_registry_window_count(o->registry);
+ unsigned wait=0;
+ if(boundary(o,&wait)) return 1;
+ if(total>o->cold_windows) {
+  if(o->now>UINT64_MAX-60000u) {o->result.code=GIN_ACCOUNT_OWNER_CLOCK;return 1;}
+  o->admission_deadline=o->now+60000u;
+  o->admitting=1;
+  for(i=o->cold_windows;i<total;i++) {
+   gin_account_history_handoff_free(o->handoffs[i]);
+   o->handoffs[i]=NULL;
+   o->ready[i]=0;
+  }
+  /* Only dynamic windows own handoffs or contribute to these counters.
+   * cold_windows is the immutable size of the startup plan. */
+  o->retained_bytes=o->retained_rows=0;
+  o->result.ready_windows=0;
+  o->result.pending_windows=total-o->cold_windows;
+ }
+ if(resolve_inventory(o)) return 1;
+ return recover_history(o);
+}
 static int send_tick(void *opaque,unsigned *wait)
 {
  struct owner *o=opaque;
@@ -393,8 +445,6 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
  struct gin_connect_settings settings;
  const struct gin_liveness_settings heartbeat={30000u,10000u,1000u,30000u,1};
  struct gin_account_destination destinations[GIN_CONNECT_TOPICS_MAX];
- int64_t anchors[GIN_CONNECT_TOPICS_MAX];
- struct gin_http_control control={boundary,&o,0};
  struct gin_input parsers[64];
  unsigned wait=0;size_t nc,wc,i,j,count=0,sweep,input_cursor=0;
  int reconnected = 0;
@@ -455,10 +505,9 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
    d->network_index=j;d->window_index=i-nc;d->role=w->role==GIN_REMOTE_CHANNEL?GIN_RENDER_CHANNEL:GIN_RENDER_QUERY;
   }
   if(gin_account_output_progress(output,d,&p)) {o.result.code=GIN_ACCOUNT_OWNER_OUTPUT;goto done;}
-  anchors[i]=p.anchor;
  }
  o.receiver=receiver;o.dispatcher=dispatcher;o.output=output;
- o.destinations=destinations;o.anchors=anchors;o.count=count;
+ o.destinations=destinations;o.count=count;
  o.sinks=sinks;o.cold_windows=wc;o.next_subscription=wc;
  {const struct gin_account_identity *id=gin_account_receive_identity(receiver);
   o.scope.origin=id->origin;o.scope.subject_uuid=id->subject_id;o.scope.topic_subject=id->subject_name;
@@ -472,16 +521,7 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
   o.result.output=gin_account_output_hot_bind(output,o.registry,&o.scope,0);
   if(o.result.output.code!=GIN_CHECKPOINT_OK) {o.result.code=GIN_ACCOUNT_OWNER_OUTPUT;goto done;}
  }
- {struct gin_account_history_bootstrap_input b={receiver,dispatcher,output,in->plan,in->topology,&in->settings->http,&in->settings->policy,in->credential,in->chantypes,in->encryption,&control};
-  struct gin_account_history_bootstrap_owner owner={&o.scope,bootstrap_inventory,bootstrap_live,&o,lifecycle_change};
-  o.result.history=gin_account_history_bootstrap_controlled(&b,&owner);
-  o.result.cleanup_failed|=o.result.history.cleanup_failed;
-  o.result.quarantined|=o.result.history.quarantined;
-  if(o.result.history.code!=GIN_HISTORY_OK || o.result.history.incomplete) {
-   if(o.result.code==GIN_ACCOUNT_OWNER_OK && !o.result.stopped) o.result.code=GIN_ACCOUNT_OWNER_HISTORY;
-   goto done;
-  }
- }
+ if(recover_history(&o)) goto done;
  if(boundary(&o,&wait)) goto done;
  o.starting=0;
  if(in->phase) in->phase(in->phase_context,2);
@@ -494,8 +534,7 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
   if(service(&o,receiver,10)) {
   recover_peer:
       if(o.result.code != GIN_ACCOUNT_OWNER_RECEIVE ||
-         o.result.receive != GIN_CONNECT_CLOSED ||
-         gin_account_receive_liveness_status(receiver).reason != GIN_LIVENESS_REASON_PEER_CLOSE ||
+         !retryable_loss(&o) ||
          reconnected || o.pending || o.admitting || query_pending ||
          o.query_command_id || o.result.stopped || boundary(&o,&wait)) goto done;
       reconnected = 1;
@@ -528,6 +567,7 @@ static struct gin_account_owner_result run(const struct gin_account_owner_input 
           o.result.code = GIN_ACCOUNT_OWNER_DISPATCH;
           goto done;
       }
+      if (recover_inventory(&o)) goto done;
       continue;
   }
   query_take(receiver,fifo,&query_pending);

@@ -57,8 +57,8 @@ def inventory(peers):
         for peer in peers]}}
 
 
-def path(peer):
-    return '/networks/one/channels/' + quote(peer, safe='') + '/messages?limit=50&after=0'
+def path(peer, after=0):
+    return '/networks/one/channels/' + quote(peer, safe='') + '/messages?limit=50&after=' + str(after)
 
 
 def row(peer, ident):
@@ -130,7 +130,7 @@ class DynamicAccount(unittest.TestCase):
         test_http.HTTPTests.tearDownClass.__func__(cls)
 
     @contextlib.contextmanager
-    def fixture(self, mode='observed', operations=(), channels=(), reconnect_mode=None, bound=None):
+    def fixture(self, mode='observed', operations=(), channels=(), reconnect_mode=None, bound=None, resumed=()):
         explicit = mode.startswith('explicit') or mode in ('heartbeat-query', 'cancel-command', 'fifo-query')
         targets = ['$server', *channels, 'Peer', 'Aaron']
         if mode in ('lifecycle', 'cold-kicked', 'snapshot'):
@@ -142,21 +142,28 @@ class DynamicAccount(unittest.TestCase):
         if mode in ('batch', 'generation', 'changed-http', 'fifo-query'):
             targets.append('Zulu')
         expected = EXPECTED[:11]
+        def history(target, after):
+            return [('GET', p) for p in ('/api/config', '/me', path(target, after))]
+
+        upgrade = EXPECTED[8:11]
+        recovery = [request for target in targets
+                    for request in history(target, 0 if target == '$server' else 10)]
         for target in targets:
-            expected += [('GET', p) for p in ('/api/config', '/me', path(target))]
-        if mode == 'restart-anchor':
-            expected[-4] = ('GET', path('Peer').replace('after=0', 'after=10'))
-        if mode == 'fifo-history':
-            expected[-3:-3] = EXPECTED[8:11]
-        elif reconnect_mode == 'real' and mode != 'fifo-replay':
-            expected += EXPECTED[8:11]
+            if mode == 'fifo-history' and target == 'Aaron':
+                # Aaron first appears after reconnect, so only Peer has a checkpoint.
+                expected += upgrade + recovery[:-3]
+            expected += history(target, 10 if target in resumed else 0)
+        if reconnect_mode == 'real' and mode not in ('fifo-replay', 'fifo-history'):
+            expected += upgrade
             if mode == 'fifo-expiry':
                 expected.pop()
+            elif mode not in ('fifo-backoff', 'stop-rejoin'):
+                expected += recovery
         for operation in operations:
             expected += [('GET', '/api/config'), ('GET', '/me'),
                          (operation['method'], operation['target'])]
         if reconnect_mode == 'real' and mode == 'fifo-replay':
-            expected += EXPECTED[8:11]
+            expected += upgrade + recovery
         with contextlib.closing(bound.dup() if bound is not None else socket.socket()) as listener:
             if bound is None:
                 listener.bind(('127.0.0.1', 0))
@@ -295,13 +302,14 @@ class DynamicAccount(unittest.TestCase):
                             elif (attempt == 3 and reconnect_mode == 'real' and topic == USER):
                                 send([jr, None, USER, 'event', inventory(['Peer', 'Aaron'])])
                         stream.settimeout(.02)
+                        close_sent = False
                         begun = mode == 'startup-inventory'
                         acknowledged = held = late = extended = held2 = metadata = False
                         pending = None
                         pending2 = None
                         query_pending = None
                         while not stop.is_set():
-                            if (attempt == 2 or (attempt == 3 and reconnect_mode == 'real')):
+                            if not close_sent and (attempt == 2 or (attempt == 3 and reconnect_mode == 'real')):
                                 for _ in range(16):
                                     try:
                                         event = state['events'].get_nowait()
@@ -309,11 +317,22 @@ class DynamicAccount(unittest.TestCase):
                                         break
                                     if isinstance(event, tuple):
                                         payload, opcode, final, sent = event
+                                        if mode == 'fifo-drop' and opcode == 8 and attempt == 2:
+                                            # Drop TCP without a WebSocket close frame or TLS close_notify.
+                                            state['eof'].append(attempt)
+                                            stream.shutdown(socket.SHUT_RDWR)
+                                            sent.set()
+                                            return
                                         stream.sendall(server_frame(payload, opcode, final))
                                         sent.set()
+                                        if opcode == 8:
+                                            # No application frames after Close. Leave later events
+                                            # for the replacement socket and still require EOF here.
+                                            close_sent = True
+                                            break
                                     else:
                                         send(event)
-                            if attempt == 2 or (attempt == 3 and mode == 'fifo-history'):
+                            if not close_sent and (attempt == 2 or (attempt == 3 and mode == 'fifo-history')):
                                 if state['begin'].is_set() and not begun and (not explicit or mode == 'fifo-query'):
                                     peers = (['Peer', 'Aaron', 'Zulu'] if mode == 'batch' else
                                              ['Aaron'] if mode == 'removal' else ['Peer', 'Aaron'])
@@ -398,7 +417,7 @@ class DynamicAccount(unittest.TestCase):
                                 if not block:
                                     assert not buffered
                                     state['eof'].append(attempt)
-                                    if attempt == 2:
+                                    if attempt == 2 or (attempt == 3 and state['shutdown_requested'].is_set()):
                                         state['wss_closed'].set()
                                     return
                                 buffered.extend(block)
@@ -498,13 +517,17 @@ class DynamicAccount(unittest.TestCase):
                                         value = {'error': 'expired'}
                                     else:
                                         value = wire.ME
-                                elif mode == 'restart-anchor' and target == path('Peer').replace('after=0', 'after=10'):
+                                elif mode == 'restart-anchor' and target == path('Peer', 10):
                                     value = [row('Peer', 11)]
                                 elif target == '/boot':
                                     value = boot
                                 else:
-                                    peer = next(p for p in ('$server', *channels, 'Peer', 'Aaron', 'Zulu') if path(p) == target)
-                                    value = [] if peer == '$server' else [row(peer, 10)]
+                                    after = 10 if target.endswith('&after=10') else 0
+                                    peer = next(p for p in ('$server', *channels, 'Peer', 'Aaron', 'Zulu') if path(p, after) == target)
+                                    value = [] if peer == '$server' or after else [row(peer, 10)]
+                                    if mode in ('fifo-gap', 'fifo-drop') and state['ws'] == 3 and peer != '$server':
+                                        # This row exists only in REST history after the interruption.
+                                        value.append(row(peer, 81 if peer == 'Peer' else 82))
                                     if mode == 'restart-encrypted' and peer == 'Peer':
                                         value = [dict(row('Peer', 11), kind='e2e_message', body='PrivateRestartSentinel')]
                                     if peer == 'Aaron':

@@ -63,14 +63,14 @@ find "$root" -type f -name out -print
 ```
 
 For simple names, Gin folds ASCII letters to lowercase in window names,
-drops the channel's leading `#` and prefixes queries with `@`. Here `#lobby`
+keeps the channel's leading `#` and prefixes queries with `@`. Here `#lobby`
 and `Bob` belong to network `one`. Use the actual paths from your listing.
 
 ```text
 gin-account/
 └── one/
     ├── in          network commands
-    ├── lobby/      #lobby
+    ├── #lobby/     channel
     │   ├── in      write messages here
     │   └── out     read the conversation here
     └── @bob/       private conversation
@@ -84,7 +84,7 @@ Choose a joined, active window. The following example sends a **real message**.
 A write can block without a reader. Check that Gin is still running first.
 
 ```sh
-room="$root/one/lobby"
+room="$root/one/#lobby"
 tail -n 10 "$room/out"
 test -p "$room/in" && printf '%s\n' 'Hello from gin!' > "$room/in"
 tail -f "$room/out"
@@ -110,11 +110,11 @@ See the [shell guide](docs/ACCOUNT.md) for examples and troubleshooting.
 
 ## Before the first beta
 
-The [account test on Grappa 1.7.0](docs/COMPATIBILITY.md) confirmed receipt of
-a channel message and a private message. **One restart failed** with both
-messages preserved. A later diagnostic run succeeded. The cause and live
-account recovery after connection loss remain open. The
-[roadmap](ROADMAP.md) tracks the remaining release checks for `0.1.0-beta.1`.
+[Live tests on Grappa 1.7.0](docs/COMPATIBILITY.md) confirmed channel and
+private receipt, recovery of a message sent during a connection loss and
+repeated restarts. Earlier startup failures remain unexplained. If Gin exits,
+record the diagnostic and [preserve your logs](docs/ACCOUNT.md#recovery).
+See the [roadmap](ROADMAP.md) for the remaining checks before `0.1.0-beta.1`.
 
 ## Explore
 

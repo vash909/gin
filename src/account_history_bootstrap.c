@@ -321,12 +321,17 @@ struct gin_account_history_bootstrap_result gin_account_history_bootstrap_contro
     for(j=0;j<gin_history_page_count(view);j++) {
      struct gin_account_history_output_result written;
      o.result.code=boot_boundary(&o,&wait);if(o.result.code!=GIN_HISTORY_OK) goto done;
-     written=gin_account_output_append_history(in->output,&d->destination,view,j,d->anchor);
+     /* Only the last confirmed REST row can advance the owner checkpoint.
+      * The output layer commits it after the corresponding append succeeds. */
+     const struct gin_history_row *row=gin_history_page_row(view,j);
+     int64_t anchor=owner && row->id==status.fetch_after ? row->id : d->anchor;
+     written=gin_account_output_append_history(in->output,&d->destination,view,j,anchor);
      if(written.history==GIN_HISTORY_IGNORE) continue;
      o.result.cleanup_failed|=written.output.cleanup_failed;
      o.result.code=written.history;
      if(o.result.code==GIN_HISTORY_OK && written.output.code!=GIN_CHECKPOINT_OK) o.result.code=GIN_HISTORY_REMOTE;
      if(o.result.code!=GIN_HISTORY_OK) goto done;
+     d->anchor=anchor;
      o.result.appended++;
     }
     d->done=1;o.result.drained++;

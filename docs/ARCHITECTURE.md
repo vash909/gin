@@ -11,7 +11,7 @@ slots, subscription ACKs, resource preparation, focused history and guarded
 LIVE handoff. [Dynamic FIFO routing and lifecycle](DYNAMIC_FIFO.md) attach new
 query parsers at that boundary, preserve old buffers and apply channel input
 suspension/resumption without stopping unrelated windows. The owner can retry one
-peer close outside admission and outstanding operations. It rebinds dispatch,
+peer close or transient I/O failure outside admission and outstanding operations. It rebinds dispatch,
 sinks and output to the new receive epoch before proceeding. A new process
 authenticates again and checks the output identity and length against private
 checkpoint data. See [account recovery](ACCOUNT.md#recovery).
