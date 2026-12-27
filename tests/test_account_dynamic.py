@@ -348,8 +348,19 @@ class DynamicAccount(unittest.TestCase):
                                     if mode == 'history-overflow':
                                         # Two rows were sent with ACK. Hold REST past the
                                         # 512-row recovery budget and account for every send.
-                                        for ident in range(21, 532):
-                                            message('Aaron', ident)
+                                        # The 20 ms read poll also limits writes. Give the
+                                        # whole burst one deadline below the 5 s client wait.
+                                        poll_timeout = stream.gettimeout()
+                                        deadline = time.monotonic() + 4
+                                        try:
+                                            for ident in range(21, 532):
+                                                remaining = deadline - time.monotonic()
+                                                if remaining <= 0:
+                                                    raise TimeoutError('history overflow burst stalled')
+                                                stream.settimeout(remaining)
+                                                message('Aaron', ident)
+                                        finally:
+                                            stream.settimeout(poll_timeout)
                                         state['burst_sent'].set()
                                     held = True
                                 if state['metadata'].is_set() and not metadata:
