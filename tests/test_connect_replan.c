@@ -51,8 +51,8 @@ int main(void)
     char net[] = "Net", room[] = "#ROOM";
     struct gin_connect_subscription plan[] = {{net, room}, {"Net", "#room"}, {"net", "Bob"}, {"Net", NULL}};
     struct gin_connect_subscription invalid[] = {{NULL, "#x"}};
-    struct gin_connect_subscription many[64];
-    char targets[63][16];
+    struct gin_connect_subscription many[GIN_CONNECT_TOPICS_MAX];
+    char targets[GIN_CONNECT_TOPICS_MAX - 1][16];
     struct gin_connect *s = NULL;
     struct gin_query_result receipt;
     struct gin_connect snapshot;
@@ -88,8 +88,8 @@ int main(void)
     a = allocations;
     unchanged(s, NULL, 1, GIN_CONNECT_INVALID);
     /* Zero count never dereferences a non-NULL unused pointer. */
-    unchanged(s, plan, 65, GIN_CONNECT_LIMIT);
-    unchanged(s, NULL, 65, GIN_CONNECT_INVALID);
+    unchanged(s, plan, GIN_CONNECT_TOPICS_MAX + 1, GIN_CONNECT_LIMIT);
+    unchanged(s, NULL, GIN_CONNECT_TOPICS_MAX + 1, GIN_CONNECT_INVALID);
     assert(allocations == a);
     unchanged(s, invalid, 1, GIN_CONNECT_INVALID);
     allocation_fail = 1;
@@ -124,18 +124,18 @@ int main(void)
     s->service_budget_exhausted = 1; s->receive_drained = 1;
     preserved(s, NULL, 0);
     assert(gin_connect_topic_count(s) == 1);
-    for (i = 0; i < 63; i++) {
+    for (i = 0; i < GIN_CONNECT_TOPICS_MAX - 1; i++) {
         snprintf(targets[i], sizeof(targets[i]), "#c%zu", i);
         many[i].network = "Net"; many[i].target = targets[i];
     }
-    preserved(s, many, 62); assert(gin_connect_topic_count(s) == 64);
-    unchanged(s, many, 63, GIN_CONNECT_LIMIT);
-    for (i = 0; i < 64; i++) { many[i].network = "Net"; many[i].target = "#x"; }
-    for (i = 1; i <= 63; i++) {
+    preserved(s, many, GIN_CONNECT_TOPICS_MAX - 2); assert(gin_connect_topic_count(s) == GIN_CONNECT_TOPICS_MAX);
+    unchanged(s, many, GIN_CONNECT_TOPICS_MAX - 1, GIN_CONNECT_LIMIT);
+    for (i = 0; i < GIN_CONNECT_TOPICS_MAX; i++) { many[i].network = "Net"; many[i].target = "#x"; }
+    for (i = 1; i < GIN_CONNECT_TOPICS_MAX; i++) {
         preserved(s, many, i); assert(gin_connect_topic_count(s) == 3);
     }
-    preserved(s, many, 64); assert(gin_connect_topic_count(s) == 3);
-    allocation_fail = 1; unchanged(s, many, 64, GIN_CONNECT_NOMEM); allocation_fail = 0;
+    preserved(s, many, GIN_CONNECT_TOPICS_MAX); assert(gin_connect_topic_count(s) == 3);
+    allocation_fail = 1; unchanged(s, many, GIN_CONNECT_TOPICS_MAX, GIN_CONNECT_NOMEM); allocation_fail = 0;
     unchanged(s, invalid, 1, GIN_CONNECT_INVALID);
     s->state = GIN_CONNECT_IDLE; preserved(s, NULL, 0);
     preserved(s, many, 0); assert(gin_connect_topic_count(s) == 1);

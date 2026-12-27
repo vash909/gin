@@ -7,7 +7,7 @@
  * Fresh NULL output required; inputs and outputs must be disjoint. Constructor
  * performs no I/O and owns all membership strings and validated CHANTYPES.
  * Native alone retains the bearer and binds origin/UUID through fresh /me.
- * Queue capacity is 64 sources, still 64 rows/2 MiB; spare capacity is not
+ * Queue capacity is 128 sources and 576 rows/2 MiB. Spare capacity is not
  * admission. After any admitted start attempt, successful or failed,
  * subject_name is per-attempt mutable metadata reconstructed from Native's
  * actual root only after validated, complete owned membership; origin/UUID

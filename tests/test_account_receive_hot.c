@@ -126,12 +126,12 @@ int main(void)
  a->native->topics[4].text[0]='g';CHECK(consistent(a));
  CHECK(gin_live_queue_push(a->queue,&v)==GIN_LIVE_OK);head=gin_account_receive_peek(a);
  CHECK(gin_account_receive_service(a,0,0)==GIN_CONNECT_INVALID && gin_account_receive_peek(a)==head);
- gin_account_receive_close(a);CHECK(!gin_live_queue_count(a->queue) && a->topics==64);
+ gin_account_receive_close(a);CHECK(!gin_live_queue_count(a->queue) && a->topics==GIN_CONNECT_TOPICS_MAX);
  /* Post-fix characterization: queue discard, verified owned reconstruction,
   * primary error precedence, sticky mismatch, unchanged legacy rename policy. */
  CHECK(gin_live_queue_push(a->queue,&v)==GIN_LIVE_OK);start_fault=1;
  CHECK(gin_account_receive_start(a)==GIN_CONNECT_FORBIDDEN);
- CHECK(!gin_live_queue_count(a->queue) && !a->failure && consistent(a) && a->topics==64);
+ CHECK(!gin_live_queue_count(a->queue) && !a->failure && consistent(a) && a->topics==GIN_CONNECT_TOPICS_MAX);
  CHECK(!strcmp(gin_account_receive_identity(a)->subject_name,"RetryName"));
  start_fault=2;
  CHECK(gin_account_receive_start(a)==GIN_CONNECT_FORBIDDEN && a->failure==GIN_CONNECT_SCOPE);

@@ -33,10 +33,10 @@ int main(void)
     memset(input, 'A', 86); input[86] = '\0';
     assert(gin_network_encode(input, out, sizeof(out)) == -1);
     {
-        static const char *targets[] = {"#Grappa", "Grappa", "&Foo", "+Foo", "!Foo", "#+26foo", "#cafÉ", "#café", "#é", "#é", "#[x]", "#{x}", "#a\\b", "#a^b", "#a~b", "$server"};
-        static const char *names[] = {"grappa", "@grappa", "+26foo", "+2Bfoo", "+21foo", "%2B26foo", "caf%C3%89", "caf%C3%A9", "e%CC%81", "%C3%A9", "%5Bx%5D", "%7Bx%7D", "a%5Cb", "a%5Eb", "a%7Eb", "@%24server"};
-        static const char *bad[] = {"", ".", "..", "#", "#.", "#..", "#a/b", "#a b", "#a\t", "#a\177", "#\300\200", "#\342\202", "#\355\240\200", "#\364\220\200\200", "#\302\200", "#\302\237", "#\200", "#\370\210\200\200\200"};
-        static const char *aliases[] = {"", ".", "..", "@", "+23foo", "+26", "+2bfoo", "%67rappa", "Grappa", "@Grappa", "%00", "%2f", "%2F", "%C0%80", "%C2%80", "%", "%A", "%GG", "@%23foo", "%2bfoo"};
+        static const char *targets[] = {"#Grappa", "Grappa", "&Foo", "+Foo", "!Foo", "#+26foo", "#cafÉ", "#café", "#é", "#é", "#[x]", "#{x}", "#a\\b", "#a^b", "#a~b", "$server", "#A/B", "#a%2Fb", "&a/b", "#/A//B/", "#/"};
+        static const char *names[] = {"grappa", "@grappa", "+26foo", "+2Bfoo", "+21foo", "%2B26foo", "caf%C3%89", "caf%C3%A9", "e%CC%81", "%C3%A9", "%5Bx%5D", "%7Bx%7D", "a%5Cb", "a%5Eb", "a%7Eb", "@%24server", "a%2Fb", "a%252fb", "+26a%2Fb", "%2Fa%2F%2Fb%2F", "%2F"};
+        static const char *bad[] = {"", ".", "..", "#", "#.", "#..", "a/b", "#a/./b", "#a/../b", "#../a", "#a/..", "#a b", "#a\t", "#a\177", "#\300\200", "#\342\202", "#\355\240\200", "#\364\220\200\200", "#\302\200", "#\302\237", "#\200", "#\370\210\200\200\200"};
+        static const char *aliases[] = {"", ".", "..", "@", "+23foo", "+26", "+2bfoo", "%67rappa", "Grappa", "@Grappa", "%00", "%2f", "a/b", "a%2fb", "a%2F..%2Fb", "@a%2Fb", "%C0%80", "%C2%80", "%", "%A", "%GG", "@%23foo", "%2bfoo"};
         enum gin_window_kind kind;
         assert(gin_chantypes_validate("#&+!") == 0);
         assert(gin_chantypes_validate("") == 0);
@@ -67,7 +67,6 @@ int main(void)
         assert(gin_window_decode("+26foo", "#", out, sizeof(out), &kind) == -1);
         for (i = 33; i <= 126; ++i) {
             char target[] = "#xX";
-            if (i == '/') continue;
             target[2] = (char)i;
             assert(gin_window_encode(target, "#&+!", out, sizeof(out), &kind) == 0);
             assert(gin_window_decode(out, "#&+!", back, sizeof(back), &kind) == 0);

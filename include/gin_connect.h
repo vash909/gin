@@ -25,7 +25,7 @@ struct gin_query_result {
     char join_ref[21], request_ref[21];
 };
 
-#define GIN_CONNECT_TOPICS_MAX 64u
+#define GIN_CONNECT_TOPICS_MAX 128u
 #define GIN_CONNECT_SERVICE_MAX_MS 1000u
 #define GIN_CONNECT_IO_MAX 1048576u
 #define GIN_CONNECT_OPERATIONS_MAX 64u

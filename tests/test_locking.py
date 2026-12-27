@@ -183,7 +183,7 @@ class LockingTests(unittest.TestCase):
             self.assertEqual(lock.read_bytes(), b"")
 
     def test_invalid_settings_do_not_create_a_lock(self):
-        for network, target in (("bad/name", "#one"), ("net", "#bad/name")):
+        for network, target in (("bad/name", "#one"), ("net", "#bad/../name")):
             self.assertEqual(self.gin(network=network, target=target).returncode, 2)
             self.assertEqual(list(self.root.iterdir()), [])
 

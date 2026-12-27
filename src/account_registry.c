@@ -3,7 +3,7 @@
 #include "gin_command.h"
 #include <stdlib.h>
 #include <string.h>
-#define SLOTS 64
+#define SLOTS GIN_CONNECT_TOPICS_MAX
 struct gin_account_registry {
     struct gin_account_registry_scope scope;
     char origin[2049], uuid[37], subject[256], chantypes[5];
@@ -15,6 +15,7 @@ struct gin_account_registry {
     char source_networks[SLOTS][256], source_targets[SLOTS][257];
     char topics[SLOTS][GIN_WS_TOPIC_CAP];
     size_t nc, wc, sc;
+    int network_topics;
     uint64_t generation;
 };
 static int bounded(const char *s, size_t max)
@@ -74,8 +75,8 @@ const struct gin_topology_window *gin_account_registry_window_at(const struct gi
 { return r && i<r->wc ? &r->windows[i] : NULL; }
 const struct gin_connect_subscription *gin_account_registry_source_at(const struct gin_account_registry *r,size_t i)
 { return r && i<r->sc ? &r->sources[i] : NULL; }
-enum gin_account_registry_code gin_account_registry_new(const struct gin_topology *t,
-    const struct gin_account_registry_scope *scope, struct gin_account_registry **out)
+enum gin_account_registry_code gin_account_registry_new_with_network_topics(const struct gin_topology *t,
+    const struct gin_account_registry_scope *scope, int network_topics, struct gin_account_registry **out)
 {
     struct gin_account_plan *p=NULL;
     struct gin_account_registry *r;
@@ -84,7 +85,7 @@ enum gin_account_registry_code gin_account_registry_new(const struct gin_topolog
     size_t i,count,n; char topic[GIN_WS_TOPIC_CAP];
     enum gin_account_registry_code code;
     if(!out || *out || !scope_valid(scope)) return GIN_ACCOUNT_REGISTRY_INVALID;
-    code=plan_code(gin_account_plan_new(t,scope->chantypes,scope->topic_subject,&p));
+    code=plan_code(gin_account_plan_new_with_network_topics(t,scope->chantypes,scope->topic_subject,network_topics,&p));
     if(code) return code;
     for(i=0;i<gin_account_plan_window_count(p);i++)
         if(!peer_valid(gin_account_plan_window_at(p,i),scope->chantypes)) {
@@ -92,6 +93,7 @@ enum gin_account_registry_code gin_account_registry_new(const struct gin_topolog
         }
     r=calloc(1,sizeof(*r));
     if(!r) { gin_account_plan_free(p); return GIN_ACCOUNT_REGISTRY_NOMEM; }
+    r->network_topics=network_topics!=0;
     strcpy(r->origin,scope->origin); strcpy(r->uuid,scope->subject_uuid);
     strcpy(r->subject,scope->topic_subject); strcpy(r->chantypes,scope->chantypes);
     r->scope.origin=r->origin; r->scope.subject_uuid=r->uuid;
@@ -111,6 +113,9 @@ enum gin_account_registry_code gin_account_registry_new(const struct gin_topolog
     }
     gin_account_plan_free(p); *out=r; return GIN_ACCOUNT_REGISTRY_OK;
 }
+enum gin_account_registry_code gin_account_registry_new(const struct gin_topology *t,
+    const struct gin_account_registry_scope *scope, struct gin_account_registry **out)
+{ return gin_account_registry_new_with_network_topics(t,scope,1,out); }
 static int same_window(const struct gin_topology_window *a,const struct gin_topology_window *b)
 {
     return a->network_id==b->network_id && a->role==b->role &&
@@ -135,7 +140,7 @@ enum gin_account_registry_code gin_account_registry_apply(struct gin_account_reg
     if(scope->epoch!=r->scope.epoch || strcmp(scope->origin,r->origin) ||
         strcmp(scope->subject_uuid,r->uuid) || strcmp(scope->topic_subject,r->subject) ||
         strcmp(scope->chantypes,r->chantypes)) return GIN_ACCOUNT_REGISTRY_SCOPE;
-    code=gin_account_registry_new(t,scope,&stage);
+    code=gin_account_registry_new_with_network_topics(t,scope,r->network_topics,&stage);
     if(code) return code;
     code=GIN_ACCOUNT_REGISTRY_UNSUPPORTED;
     if(r->nc!=stage->nc) goto done;
@@ -155,7 +160,8 @@ enum gin_account_registry_code gin_account_registry_apply(struct gin_account_reg
         if(j==r->sc) si[ns++]=i;
     }
     code=GIN_ACCOUNT_REGISTRY_LIMIT;
-    if(nw>SLOTS-1-r->wc || ns>SLOTS-r->sc || ((nw || ns) && r->generation==UINT64_MAX)) goto done;
+    if(nw>SLOTS-1-r->wc || ns>(r->network_topics?SLOTS:GIN_WS_DEFAULT_SERVER_TOPICS)-r->sc ||
+       ((nw || ns) && r->generation==UINT64_MAX)) goto done;
     /* All allocations, validation, capacities and overflow checks precede the
      * first write. Only previously unused slots are touched from this point. */
     for(i=0;i<nw;i++) window_copy(r,&stage->windows[wi[i]]);

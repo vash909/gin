@@ -11,6 +11,7 @@
 enum gin_ws_value_code { GIN_WS_VALUE_OK, GIN_WS_VALUE_INVALID, GIN_WS_VALUE_LIMIT };
 #define GIN_WS_PROTOCOL_CAP (sizeof("phoenix,base64url.bearer.phx.") + ((GIN_CREDENTIAL_TOKEN_MAX + 2u) / 3u) * 4u)
 #define GIN_WS_TOPIC_CAP (GIN_PHOENIX_TOPIC_MAX + 1u)
+#define GIN_WS_DEFAULT_SERVER_TOPICS 100u
 
 /* Validate existing RFC6750 token grammar (nonempty <=TOKEN_MAX; alphabet
  * A-Z a-z 0-9 - . _ ~ + /, optional '=' suffix, not leading '=').

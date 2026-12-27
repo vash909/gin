@@ -23,7 +23,7 @@ int main(int argc, char **argv)
     assert(gin_root_input_open(&root, "Net", "&Foo", "#&") == -1);
     assert(errno == EINVAL);
     assert(gin_root_acquire(argv[1], &root) == 0);
-    assert(gin_root_input_open(&root, "unused", "#bad/name", "#") == -1);
+    assert(gin_root_input_open(&root, "unused", "#bad/../name", "#") == -1);
     fd = gin_root_input_open(&root, "Net", "&Foo", "#&");
     if (fd == -1) {
         puts("unsafe");

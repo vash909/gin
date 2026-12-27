@@ -56,8 +56,8 @@ exactly-once delivery.
 ## Bounds and failure state
 
 The existing registry/source limits bound total membership; owner bookkeeping
-uses 64 fixed destination contexts. The Native owned queue retains at most
-64 records / 2 MiB. Captured pre-recovery LIVE is capped at 512 scoped rows /
+uses 128 fixed destination contexts. The Native owned queue retains at most
+576 records / 2 MiB. Captured pre-recovery LIVE is capped at 512 scoped rows /
 8 MiB across all unfinished windows; retained completed baselines share a
 4096-row / 8 MiB cap. One focused recovery has its separate existing 8 MiB
 reservation, including incoming/replacement pages and old traffic. HTTP wire

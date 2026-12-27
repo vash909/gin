@@ -152,24 +152,24 @@ int main(int argc,char **argv)
   char payload[12000];size_t used,i;int n;
   struct gin_topology *large=NULL;
   alarm(120);
-  for(i=60;i<=61;i++) {
+  for(i=124;i<=125;i++) {
    used=(size_t)snprintf(payload,sizeof(payload),"{\"kind\":\"query_windows_list\",\"windows\":{\"1\":[{\"network_id\":1,\"target_nick\":\"Peer\",\"opened_at\":\"old\"}");
    {size_t j;for(j=1;j<i;j++){n=snprintf(payload+used,sizeof(payload)-used,",{\"network_id\":1,\"target_nick\":\"Q%02u\",\"opened_at\":\"x\"}",(unsigned)j);CHECK(n>0&&(size_t)n<sizeof(payload)-used);used+=(size_t)n;}}
    CHECK(used+4<sizeof(payload));strcpy(payload+used,"]}}");
    CHECK(gin_topology_apply_queries(base,(const unsigned char *)payload,strlen(payload),&large)==GIN_TOPOLOGY_OK);
-   if(i==60) {
+   if(i==124) {
     CHECK(gin_account_registry_apply(registry,large,&active,&delta)==GIN_ACCOUNT_REGISTRY_OK);
-    CHECK(gin_account_registry_source_count(registry)==64);
+    CHECK(gin_account_registry_source_count(registry)==128);
     {size_t j;for(j=1;j<i;j++){
      CHECK(gin_account_sinks_hot_append(sinks,&active,1,j).code==GIN_ACCOUNT_SINKS_HOT_OK);
      CHECK(gin_account_output_hot_append(out,&active,1,j).code==GIN_CHECKPOINT_OK);
     }}
-    CHECK(out->count==61&&gin_account_sinks_window_count(sinks)==60);
+    CHECK(out->count==125&&gin_account_sinks_window_count(sinks)==124);
    } else {
     CHECK(gin_account_registry_apply(registry,large,&active,&delta)==GIN_ACCOUNT_REGISTRY_LIMIT);
-    CHECK(gin_account_sinks_hot_append(sinks,&active,1,60).code==GIN_ACCOUNT_SINKS_HOT_INVALID);
-    CHECK(gin_account_output_hot_append(out,&active,1,60).code==GIN_CHECKPOINT_INVALID);
-    CHECK(out->count==61&&gin_account_sinks_window_count(sinks)==60);
+    CHECK(gin_account_sinks_hot_append(sinks,&active,1,124).code==GIN_ACCOUNT_SINKS_HOT_INVALID);
+    CHECK(gin_account_output_hot_append(out,&active,1,124).code==GIN_CHECKPOINT_INVALID);
+    CHECK(out->count==125&&gin_account_sinks_window_count(sinks)==124);
    }
    gin_topology_free(large);large=NULL;
   }
@@ -178,7 +178,7 @@ int main(int argc,char **argv)
   held(&root);CHECK(gin_account_output_close(&out)==0);held(&root);
   CHECK(gin_account_sinks_close(sinks)==0);held(&root);CHECK(gin_root_release(&root)==0);
   gin_account_registry_free(registry);gin_account_plan_free(plan);gin_topology_free(proposal);gin_topology_free(cold);gin_topology_free(base);
-  puts("PASS real 64-topic admission boundary: 60 queries and checkpoints; overflow preserves old output and lease");return 0;
+  puts("PASS real 128-topic admission boundary: 124 queries and checkpoints; overflow preserves old output and lease");return 0;
  }
  CHECK(gin_account_registry_apply(registry,proposal,&active,&delta)==GIN_ACCOUNT_REGISTRY_OK && delta.windows_added==1 && delta.generation==1);
  CHECK(!strcmp(gin_account_registry_window_at(registry,1)->name.original_wire_target,"Aaron"));

@@ -16,8 +16,8 @@ struct gin_account_dispatch {
     struct gin_account_inventory *pending, *accepted;
     uint64_t generation;
     size_t cold_windows;
-    unsigned char admitted[64];
-    unsigned char joined_snapshot[64];
+    unsigned char admitted[GIN_CONNECT_TOPICS_MAX];
+    unsigned char joined_snapshot[GIN_CONNECT_TOPICS_MAX];
 };
 struct gin_account_inventory {
     struct gin_topology *topology;
@@ -42,6 +42,32 @@ static int reserved(json_t *o)
     if (k && !strncmp(k,"e2e_",4)) return 1;
     if (s) for (;*s;s++) if (*s==1 && !strncmp(s+1,"E2E",3)) return 1;
     return 0;
+}
+static int channel_activity(json_t *row,const char *kind,
+    const struct gin_topology_network *net,const char *chantypes)
+{
+    const char *sender=dispatch_text(row,"sender");
+    const char *affected=NULL;
+    json_t *id=json_object_get(row,"id"),*body=json_object_get(row,"body");
+    if(strcmp(kind,"join") && strcmp(kind,"part") && strcmp(kind,"quit") &&
+       strcmp(kind,"nick_change") && strcmp(kind,"mode") && strcmp(kind,"kick") &&
+       strcmp(kind,"topic")) return 0;
+    if(!sender || !*sender || !json_is_integer(id) || json_integer_value(id)<=0 ||
+       !json_is_integer(json_object_get(row,"server_time")) ||
+       (!json_is_null(body) && !json_is_string(body))) return 0;
+    if(!strcmp(kind,"part") || !strcmp(kind,"quit") || !strcmp(kind,"nick_change"))
+        affected=sender;
+    if(!strcmp(kind,"kick")) {
+        affected=dispatch_text(json_object_get(row,"meta"),"target");
+        if(!affected) return 0;
+    }
+    if(affected) {
+        struct gin_name member,own;
+        if(gin_name_prepare(net->slug,affected,chantypes,&member)<0 ||
+           gin_name_prepare(net->slug,net->own_nick,chantypes,&own)<0 ||
+           !strcmp(member.canonical_target,own.canonical_target)) return 0;
+    }
+    return 1;
 }
 static int equivalent(const struct gin_account_plan *a,const struct gin_account_plan *b)
 {
@@ -71,7 +97,8 @@ enum gin_session_code gin_account_dispatch_new(struct gin_account_receive *r,
     int ok;
     if(!r || !p || !t || !ct || !out || *out || !id || strlen(ct)>4) return GIN_SESSION_INVALID;
     if(policy!=GIN_RENDER_MODE_PLAIN) return GIN_SESSION_UNSUPPORTED;
-    if(gin_account_plan_new(t,ct,id->subject_name,&check)!=GIN_ACCOUNT_PLAN_OK) return GIN_SESSION_ROUTE;
+    if(gin_account_plan_new_with_network_topics(t,ct,id->subject_name,
+        gin_account_plan_has_network_topics(p),&check)!=GIN_ACCOUNT_PLAN_OK) return GIN_SESSION_ROUTE;
     ok=equivalent(p,check);gin_account_plan_free(check);if(!ok) return GIN_SESSION_ROUTE;
     d=calloc(1,sizeof(*d));if(!d) return GIN_SESSION_NOMEM;
     d->receiver=r;d->plan=p;d->topology=t;strcpy(d->chantypes,ct);*out=d;return GIN_SESSION_OK;
@@ -264,7 +291,8 @@ static enum gin_session_code dispatch_next(struct gin_account_dispatch *d,
         struct gin_account_plan *candidate=NULL;
         if(d->registry && !fresh_out) goto done;
         if(v->source_index || gin_topology_apply_queries(d->topology,v->fields.payload.data,v->fields.payload.length,&next)!=GIN_TOPOLOGY_OK) goto done;
-        if(gin_account_plan_new(next,d->chantypes,id->subject_name,&candidate)==GIN_ACCOUNT_PLAN_OK &&
+        if(gin_account_plan_new_with_network_topics(next,d->chantypes,id->subject_name,
+            gin_account_plan_has_network_topics(d->plan),&candidate)==GIN_ACCOUNT_PLAN_OK &&
             (fresh_out || equivalent(d->plan,candidate))) code=GIN_SESSION_OK;
         if(code==GIN_SESSION_OK && fresh_out) {
             if(!id->origin || !id->subject_id || !id->subject_name ||
@@ -328,7 +356,14 @@ static enum gin_session_code dispatch_next(struct gin_account_dispatch *d,
             window=dispatch_window_at(d,i);
             if(window->network_id==net->id && !strcmp(window->name.canonical_target,name.canonical_target)) break;
         }
-        if(i==dispatch_window_count(d)) {code=typed==3?GIN_SESSION_UNSUPPORTED:GIN_SESSION_OK;goto done;}
+        if(i==dispatch_window_count(d)) {
+            /* Grappa replays rejected and invited channels on the user topic
+             * even when /boot has no joined window for them. */
+            if(typed!=3 || (!v->source_index && (!strcmp(kind,"join_failed") ||
+                !strcmp(kind,"kicked") || !strcmp(kind,"window_invited")))) code=GIN_SESSION_OK;
+            else code=GIN_SESSION_UNSUPPORTED;
+            goto done;
+        }
         if(typed==3) {
             if(window->role!=GIN_REMOTE_CHANNEL || !window->joined) {code=GIN_SESSION_UNSUPPORTED;goto done;}
             if(v->source_index) {
@@ -389,6 +424,14 @@ static enum gin_session_code dispatch_next(struct gin_account_dispatch *d,
 project_selected:
     if(d->registry && selected.window_index!=SIZE_MAX && !d->admitted[selected.window_index] &&
        !(typed>=2 && selected.window_index>=d->cold_windows && selected.role==GIN_RENDER_QUERY)) goto done;
+    /* Grappa also wraps channel activity in message events. The log format
+     * omits these rows. Consume them only on their admitted channel route. */
+    if(typed==3 && message && selected.role==GIN_RENDER_CHANNEL && window && window->joined &&
+       channel_activity(row,kind,net,d->chantypes)) {
+        code=GIN_SESSION_OK;
+        message=0;
+        goto done;
+    }
     strcpy(settings.origin,id->origin);strcpy(settings.local.network,net->slug);strcpy(settings.local.chantypes,d->chantypes);
     strcpy(settings.local.target,window && selected.role!=GIN_RENDER_STATUS?window->name.original_wire_target:"$server");strcpy(settings.mode,"plain");
     context.settings=&settings;context.subject=id->subject_name;context.own_nick=net->own_nick;
@@ -405,9 +448,8 @@ project_selected:
         else {terminal=0;selected.terminal=0;}
     }
 done:
-    /* Opt-in history admission: an attested outer message is never harmless
-     * metadata. Legacy projection may ignore unsupported rows or omit a page
-     * for IDless records; reject both cases before consuming the queue head. */
+    /* All remaining typed messages require a record and a persisted row.
+     * Reject unsupported kinds and IDless records before consuming the head. */
     if(typed && message && code==GIN_SESSION_OK && (!temporary || !page))
         code=GIN_SESSION_UNSUPPORTED;
     json_decref(o);gin_topology_free(next);

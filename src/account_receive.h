@@ -12,7 +12,8 @@
  * outside Native. Caller supplies receive_ms once per service, outside callbacks.
  * All decoded application frames are copied as UNSUPPORTED raw views; kind is
  * NOT semantic classification or permission to render. No metadata fanout.
- * Queue caps: 64 entries/2 MiB, including owned entry metadata, excluding fixed
+ * Queue caps: 64 entries for legacy receive, 576 for account receive, 2 MiB
+ * in either case including owned entry metadata, excluding fixed
  * queue storage and Native's own bounded buffers. Sticky overflow/OOM surfaces
  * immediately after service; do not service again after failure. No reconnect.
  * close clears all queued views; explicit start after close begins a fresh epoch.

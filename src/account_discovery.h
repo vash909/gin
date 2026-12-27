@@ -8,11 +8,14 @@ enum gin_account_discovery_code { GIN_DISCOVERY_OK, GIN_DISCOVERY_INVALID,
  GIN_DISCOVERY_TOPOLOGY, GIN_DISCOVERY_CONNECT, GIN_DISCOVERY_STOP,
  GIN_DISCOVERY_TIMEOUT, GIN_DISCOVERY_LIMIT, GIN_DISCOVERY_NOMEM,
  GIN_DISCOVERY_CLOCK, GIN_DISCOVERY_CLEANUP };
+enum gin_account_discovery_phase { GIN_DISCOVERY_SETUP, GIN_DISCOVERY_HTTPS,
+ GIN_DISCOVERY_SOCKET, GIN_DISCOVERY_USER_TOPIC, GIN_DISCOVERY_QUERIES };
 struct gin_account_discovery_result {
  enum gin_account_discovery_code code;
  enum gin_topology_code topology;
  enum gin_connect_code connect;
  int cleanup_failed, quarantined;
+ enum gin_account_discovery_phase phase;
 };
 /* Private synchronous read-only bootstrap. Caller owns HTTP global lifetime.
  * Fresh NULL output only, unchanged on failure. Credential/control borrowed only

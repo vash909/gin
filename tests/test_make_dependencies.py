@@ -1288,12 +1288,12 @@ class FreshCheckGraph(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.assert_cli_command(["{", *expected], ["}", "||", "exit", "0"])
 
-    def test_cli_suite_loader_exact_six_methods(self):
+    def test_cli_suite_loader_exact_methods(self):
         import test_account_cli as cli
-        names = ["test_control_errors", "test_default_root", "test_full_stderr",
+        names = ["test_control_errors", "test_default_root", "test_discovery_diagnostics", "test_full_stderr",
                  "test_invalid_grammar", "test_prompt_cancellation", "test_receive"]
         self.assertEqual(unittest.defaultTestLoader.getTestCaseNames(cli.CLI), names)
-        self.assertEqual(unittest.defaultTestLoader.loadTestsFromModule(cli).countTestCases(), 6)
+        self.assertEqual(unittest.defaultTestLoader.loadTestsFromModule(cli).countTestCases(), len(names))
 
     def test_cli_roles_rebuild_for_transitive_project_inputs(self):
         for target in (".build/gin", ".build/account_cli_control_driver"):

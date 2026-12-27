@@ -159,7 +159,7 @@ class ControlTests(unittest.TestCase):
                 identity = 0 if mode == 'id' else 101
                 self.assertEqual(self.run_fifo(origin, mode=mode), [f'{code} 0 {identity} 0 1 1 0'])
                 self.assertEqual(srv.records, [])
-        for record in [b'/quit\n', b'/part #a/b\n', b'/join #a,#b\n', b'/part #a reason\n', b'/join +\n',
+        for record in [b'/quit\n', b'/part #a/../b\n', b'/join #a,#b\n', b'/part #a reason\n', b'/join +\n',
                 b'/join #a b\n', b'/join #\xc0\xaf\n', b'/join #' + b'x' * 50 + b'\n',
                 b'/join #a\x00b\n', b'/join #a\r\n', b'/join #unfinished']:
             with self.subTest(record=record), self.fixture() as (srv, origin):

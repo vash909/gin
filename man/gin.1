@@ -263,8 +263,9 @@ including literal percent, plus, @ and every non-ASCII byte.
 Thus #+26foo becomes %2B26foo and cannot collide with configured &Foo.
 .PP
 Require strict UTF-8 scalar sequences; reject overlong, truncated, surrogate,
-above-U+10FFFF and invalid continuation encodings. Reject C0/C1 controls, DEL,
-ASCII whitespace, slash and empty or exact dot/dotdot bodies.
+above-U+10FFFF and invalid continuation encodings. Reject C0/C1 controls, DEL
+and ASCII whitespace. Channel slash becomes %2F within one filename component.
+Dot and dotdot parts in channel names and slash in nonchannels are rejected.
 Valid non-ASCII bytes are preserved without normalization, then escaped:
 #é becomes %C3%A9; decomposed #é becomes e%CC%81; #É becomes %C3%89.
 Raw targets must fit 256 bytes, encoded components 255 bytes including any

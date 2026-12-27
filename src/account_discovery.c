@@ -122,7 +122,7 @@ struct gin_account_discovery_result gin_account_discover(
  const struct gin_connect_settings *settings,const struct gin_credential *credential,
  const char *chantypes,struct gin_http_control *borrowed,unsigned startup_ms,
  struct gin_topology **out) {
- struct gin_account_discovery_result r={GIN_DISCOVERY_INVALID,GIN_TOPOLOGY_OK,GIN_CONNECT_OK,0,0};
+ struct gin_account_discovery_result r={.code=GIN_DISCOVERY_INVALID};
  struct state s; struct gin_http_control control;
  struct gin_topology *topology=NULL; uint64_t now; unsigned wait=0;
  memset(&s,0,sizeof(s));
@@ -137,16 +137,21 @@ struct gin_account_discovery_result gin_account_discover(
  if(gin_live_queue_new_sources(8,GIN_LIVE_BYTES_MAX,1,&s.queue)!=GIN_LIVE_OK) {
   r.code=GIN_DISCOVERY_NOMEM; goto done;
  }
+ r.phase=GIN_DISCOVERY_HTTPS;
  r.topology=gin_topology_fetch_controlled(&settings->http,&settings->policy,credential,chantypes,&topology,&control);
  if(r.topology!=GIN_TOPOLOGY_OK) { r.code=GIN_DISCOVERY_TOPOLOGY; goto done; }
  wait=0; if(tick(&s,&wait)) goto done;
+ r.phase=GIN_DISCOVERY_SOCKET;
  r.connect=gin_connect_start_controlled(s.connection,&control);
  if(r.connect!=GIN_CONNECT_OK) { r.code=GIN_DISCOVERY_CONNECT; goto done; }
+ r.phase=GIN_DISCOVERY_USER_TOPIC;
  for(;;) {
   const struct gin_live_view *v; const struct gin_connect_topic_status *root;
   wait=50; if(tick(&s,&wait)) break;
   r.connect=gin_connect_service(s.connection,wait);
   if(r.connect!=GIN_CONNECT_OK) { r.code=GIN_DISCOVERY_CONNECT; break; }
+  root=gin_connect_topic_at(s.connection,0);
+  if(root && root->state==GIN_CONNECT_TOPIC_JOINED) r.phase=GIN_DISCOVERY_QUERIES;
   if(s.failure) break;
   while((v=gin_live_queue_peek(s.queue))!=NULL) {
    struct gin_topology *replacement=NULL;
@@ -155,7 +160,6 @@ struct gin_account_discovery_result gin_account_discover(
    gin_topology_free(topology); topology=replacement; gin_live_queue_drop(s.queue);
   }
   wait=0; if(tick(&s,&wait)) break;
-  root=gin_connect_topic_at(s.connection,0);
   if(gin_topology_queries_known(topology) && root && root->state==GIN_CONNECT_TOPIC_JOINED &&
    root->join_ref && *root->join_ref && gin_connect_get_state(s.connection)==GIN_CONNECT_READY &&
    gin_connect_receive_drained(s.connection)) { r.code=GIN_DISCOVERY_OK; break; }

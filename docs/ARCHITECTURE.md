@@ -132,9 +132,10 @@ distinct; no RFC1459 fold or Unicode normalization is applied, independently of
 IRC network CASEMAPPING. Original wire casing is retained separately, not
 recoverable from a canonical filename.
 
-Targets require strict UTF-8 scalars and reject C0/C1 controls, DEL, ASCII
-whitespace, slash and empty/dot/dotdot bodies. All non-ASCII bytes become
-uppercase `%HH`, preserving NFC/NFD distinctions on normalization-insensitive
+Targets require strict UTF-8 scalars and reject C0/C1 controls, DEL and ASCII
+whitespace. A slash in a channel becomes `%2F` within one filename component.
+Dot or dotdot parts in channels and slash in nonchannels are rejected.
+All non-ASCII bytes become uppercase `%HH`, preserving NFC/NFD distinctions on normalization-insensitive
 filesystems. Network slugs retain ASCII letter/digit/underscore/hyphen input
 syntax and exact case; uppercase letters are escaped (`Net` -> `%4Eet`), not
 folded. Decoder APIs reject aliases by exact canonical re-encoding. Raw bounds

@@ -53,6 +53,7 @@ static void status_subscription(void)
  size_t count;
  CHECK(gin_account_plan_new(topology,"#","TopicCase",&plan) == GIN_ACCOUNT_PLAN_OK);
  CHECK(gin_account_plan_network_count(plan) == 2 && gin_account_plan_window_count(plan) == 3);
+ CHECK(gin_account_plan_startup_ms(plan)==60000u);
  gin_topology_free(topology); gin_topology_free(base);
  subs = gin_account_plan_subscriptions(plan,&count);
  /* Real Native constructor, with healthy complete inventory and no I/O. */
@@ -134,12 +135,12 @@ int main(void)
  CHECK(gin_account_plan_window_count(p) == 2); gin_account_plan_free(p); p = NULL;
  CHECK(gin_topology_window_count(t) == 3); gin_topology_free(t); t = NULL;
  { char payload[20000]; size_t used; unsigned j, lim;
- for(lim=60;lim<=61;lim++) { struct gin_topology *single = parse("{\"networks\":[{\"id\":1,\"slug\":\"N\",\"nick\":\"Self\"}],\"channels\":{\"N\":[]},\"heads\":{}}");
+ for(lim=124;lim<=125;lim++) { struct gin_topology *single = parse("{\"networks\":[{\"id\":1,\"slug\":\"N\",\"nick\":\"Self\"}],\"channels\":{\"N\":[]},\"heads\":{}}");
  used = (size_t)snprintf(payload,sizeof(payload),"{\"kind\":\"query_windows_list\",\"windows\":{\"1\":[");
  for(j=0;j<lim;j++) used += (size_t)snprintf(payload+used,sizeof(payload)-used,"%s{\"network_id\":1,\"target_nick\":\"Peer%u\",\"opened_at\":\"x\"}",j?",":"",j);
  CHECK(used+4 < sizeof(payload)); strcpy(payload+used,"]}}"); t = known(single,payload); gin_topology_free(single);
- CHECK(gin_account_plan_new(t,"#","TopicCase",&p) == (lim==60?GIN_ACCOUNT_PLAN_OK:GIN_ACCOUNT_PLAN_LIMIT));
- if(lim==60) { subs = gin_account_plan_subscriptions(p,&count); CHECK(count==63); native(subs,count,64); gin_account_plan_free(p); p=NULL; } else CHECK(!p);
+ CHECK(gin_account_plan_new(t,"#","TopicCase",&p) == (lim==124?GIN_ACCOUNT_PLAN_OK:GIN_ACCOUNT_PLAN_LIMIT));
+ if(lim==124) { subs = gin_account_plan_subscriptions(p,&count); CHECK(count==127); native(subs,count,128); CHECK(gin_account_plan_startup_ms(p)==300000u); gin_account_plan_free(p); p=NULL; } else CHECK(!p);
  gin_topology_free(t); t=NULL;
  } }
  }

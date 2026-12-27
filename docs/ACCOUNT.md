@@ -52,6 +52,7 @@ find "$root" -type f -name out -print
 
 For the examples below, substitute your network for `one` and your joined
 channel for `#lobby`. See [path encoding](NAMING.md) for case and special characters.
+Gin includes autojoin channels once Grappa reports that they are joined.
 Use only approved plaintext destinations. Each write below has a real effect.
 Check that Gin is running and the pipe exists before writing. Shell redirection
 can create an ordinary file if the pipe is missing. The `test -p` guard
@@ -119,6 +120,9 @@ use the same origin and root and authenticate again. Keep the persistent
 
 Gin saves the last confirmed REST ID only after appending the matching row
 from a drained history batch. A higher live ID cannot advance that checkpoint.
+Account plans above 64 WebSocket topics fetch one page of up to 100 recent
+rows per window at startup and reconnect. Gin skips older remote history and
+appends only rows newer than each window's existing checkpoint.
 If you upgrade from a build that left the checkpoint at zero, the first
 catch-up can repeat older messages. Gin preserves the originals.
 
@@ -127,8 +131,16 @@ If identity or size differs, preserve the original files and investigate.
 Do not truncate logs, edit checkpoints or loosen permissions. A checkpoint
 cannot prove delivery or rule out a duplicate tail.
 
-If startup fails, record the phase printed by Gin. For a history error,
-check server availability and plaintext compatibility. For an output or
+After login, Gin allows up to 5 seconds to connect, 15 seconds per request,
+and 10 seconds for each WebSocket topic to acknowledge a subscription.
+Discovery has a 60-second deadline. The subsequent startup, including initial
+history, has a 60-second deadline through 64 topics and 300 seconds above that.
+The 128-subscription local limit includes account, network, status, own-nick
+and conversation topics. If the full plan would exceed Phoenix's default of
+100 topics, Gin omits unused network-level event topics. Status and conversation
+subscriptions remain in the plan.
+If startup fails, record the phase printed by Gin. For a history error, check
+server availability and plaintext compatibility. For an output or
 checkpoint error, stop all owners and inspect the private tree before
 retrying. See the [live restart record](COMPATIBILITY.md). Keep logs,
 credentials and private identifiers out of public reports.

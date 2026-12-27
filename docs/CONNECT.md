@@ -46,7 +46,7 @@ independent of service wait budget. Uncertain writes fail without replay.
 ## Subscription and event policy
 
 User root precedes implicit networks and their windows; exact constructed topics
-are deduplicated within the total cap of 64. Topic subject and network case are
+are deduplicated within the total cap of 128. Topic subject and network case are
 preserved, only target ASCII A-Z is folded. A target may contain slash. Topic
 subscription is not IRC JOIN. The fresh authenticated identity supplies the
 subject label, never a local nick or filesystem name.

@@ -5,12 +5,15 @@
 #include <string.h>
 #include <time.h>
 
-#define BOOT_DEST 64u
+#define BOOT_DEST GIN_CONNECT_TOPICS_MAX
+#define BOOT_LARGE_ROWS_MAX 32768u
+#define BOOT_LARGE_BYTES_MAX ((size_t)32u*1024u*1024u)
+#define BOOT_LARGE_PAGE 100u
 struct boot_destination {
  struct gin_account_destination destination;
  struct gin_history_scope scope;
  struct gin_history_recovery *recovery;
- int64_t anchor;
+ int64_t anchor, initial_anchor;
  size_t base;
  int done;
 };
@@ -23,6 +26,9 @@ struct boot_owner {
  size_t late_destination[GIN_HISTORY_LIVE_ROWS_MAX], late_count;
  struct { size_t destination; int64_t id; } identities[GIN_HISTORY_LIVE_ROWS_MAX];
  size_t identities_count;
+ size_t byte_limit, row_limit;
+ unsigned page_limit;
+ int recent;
  uint64_t epoch, now, deadline;
  size_t inflight; /* SIZE_MAX unless one controlled fetch owns a reservation. */
 };
@@ -75,9 +81,9 @@ static void boot_totals(struct boot_owner *o,size_t *bytes,size_t *rows)
   *bytes+=gin_history_page_owned_bytes(o->late[i]);*rows+=gin_history_page_count(o->late[i]);
  }
 }
-static int boot_room(size_t *bytes,size_t *rows,size_t b,size_t r)
+static int boot_room(const struct boot_owner *o,size_t *bytes,size_t *rows,size_t b,size_t r)
 {
- if(b>GIN_HISTORY_OWNED_MAX-*bytes || r>GIN_HISTORY_ROWS_MAX-*rows) return 0;
+ if(b>o->byte_limit-*bytes || r>o->row_limit-*rows) return 0;
  *bytes+=b;*rows+=r;return 1;
 }
 static enum gin_history_code boot_reserve(struct boot_owner *o,size_t selected,size_t incoming,size_t rows,int replacement)
@@ -90,21 +96,21 @@ static enum gin_history_code boot_reserve(struct boot_owner *o,size_t selected,s
   * Count duplicates conservatively too. Never evict or retry after LIMIT.
   * During HTTP every live admission also renews the pending REST reservation
   * against the changed views, before allocating or replacing anything. */
- if(!boot_room(&b,&n,incoming,rows)) return GIN_HISTORY_LIMIT;
+ if(!boot_room(o,&b,&n,incoming,rows)) return GIN_HISTORY_LIMIT;
  if(replacement) {
   const struct gin_history_page *p=gin_history_recovery_view(o->destinations[selected].recovery);
-  if(!boot_room(&b,&n,gin_history_page_owned_bytes(p)+incoming,
+  if(!boot_room(o,&b,&n,gin_history_page_owned_bytes(p)+incoming,
       gin_history_page_count(p)+rows)) return GIN_HISTORY_LIMIT;
  }
  if(o->inflight!=SIZE_MAX) {
   const struct boot_destination *d=&o->destinations[o->inflight];
   const struct gin_history_page *p=gin_history_recovery_view(d->recovery);
-  size_t add=boot_incoming(d,GIN_HISTORY_PAGE_ROWS_MAX);
+  size_t add=boot_incoming(d,o->page_limit);
   /* A live replacement for the in-flight destination may become its new
    * old view. Include the whole admitted candidate, without dedup credit. */
   size_t old=gin_history_page_owned_bytes(p), nr=gin_history_page_count(p);
   if(selected==o->inflight) { old+=incoming;nr+=rows; }
-  if(!boot_room(&b,&n,2u*add+old,2u*GIN_HISTORY_PAGE_ROWS_MAX+nr)) return GIN_HISTORY_LIMIT;
+  if(!boot_room(o,&b,&n,2u*add+old,2u*o->page_limit+nr)) return GIN_HISTORY_LIMIT;
  }
  return GIN_HISTORY_OK;
 }
@@ -189,6 +195,7 @@ static enum gin_history_code boot_drain(struct boot_owner *o)
   seen=boot_seen_page(gin_history_recovery_view(d->recovery),row);
   for(j=0;j<o->late_count && !seen;j++) if(o->late_destination[j]==i) seen=boot_seen_page(o->late[j],row);
   c=GIN_HISTORY_CONFLICT;if(seen<0) goto discard;
+  if(o->recent && !seen && row->id<=d->initial_anchor) {c=GIN_HISTORY_OK;goto discard;}
   for(j=0;j<o->identities_count;j++) if(o->identities[j].destination==i && o->identities[j].id==row->id) known=1;
   c=GIN_HISTORY_LIMIT;
   if(!known && o->identities_count==GIN_HISTORY_LIVE_ROWS_MAX) goto discard;
@@ -252,13 +259,25 @@ struct gin_account_history_bootstrap_result gin_account_history_bootstrap_contro
  if(!gin_http_origin_valid(in->http->origin) ||
     gin_credential_validate(in->credential)!=GIN_CREDENTIAL_OK) return o.result;
  if(in->encryption!=GIN_RENDER_MODE_PLAIN) {o.result.code=GIN_HISTORY_UNSUPPORTED;return o.result;}
+ if(owner) o.deadline=owner->deadline_ms;
  o.epoch=gin_account_receive_epoch(in->receiver);
  o.result.code=boot_check(&o);if(o.result.code!=GIN_HISTORY_OK) return o.result;
- if(o.now>UINT64_MAX-GIN_HISTORY_ATTEMPT_MS_MAX) {o.result.code=GIN_HISTORY_INVALID;return o.result;}
- o.deadline=o.now+GIN_HISTORY_ATTEMPT_MS_MAX;
+ if(!o.deadline) {
+  if(o.now>UINT64_MAX-GIN_HISTORY_ATTEMPT_MS_MAX) {o.result.code=GIN_HISTORY_INVALID;return o.result;}
+  o.deadline=o.now+GIN_HISTORY_ATTEMPT_MS_MAX;
+ }
  nc=gin_account_plan_network_count(in->plan);wc=gin_account_plan_window_count(in->plan);
  if(nc>BOOT_DEST || wc>BOOT_DEST-nc) {o.result.code=GIN_HISTORY_LIMIT;goto done;}
  o.result.destinations=nc+wc;
+ o.byte_limit=GIN_HISTORY_OWNED_MAX;
+ o.row_limit=GIN_HISTORY_ROWS_MAX;
+ o.page_limit=GIN_HISTORY_PAGE_DEFAULT;
+ if(owner && gin_account_plan_topic_count(in->plan)>GIN_ACCOUNT_STANDARD_TOPICS) {
+  o.byte_limit=BOOT_LARGE_BYTES_MAX;
+  o.row_limit=BOOT_LARGE_ROWS_MAX;
+  o.page_limit=BOOT_LARGE_PAGE;
+  o.recent=1;
+ }
  for(i=0;i<o.result.destinations;i++) {
   struct boot_destination *d=&o.destinations[i];
   const struct gin_topology_network *net;
@@ -282,9 +301,10 @@ struct gin_account_history_bootstrap_result gin_account_history_bootstrap_contro
   d->destination.role=d->scope.role;
   o.result.code=gin_history_scope_check(&d->scope);if(o.result.code!=GIN_HISTORY_OK) goto done;
   if(gin_account_output_progress(in->output,&d->destination,&progress) || progress.anchor<0) {o.result.code=GIN_HISTORY_ROUTE;goto done;}
-  d->anchor=progress.anchor;d->base=boot_base(&d->scope);
+  d->anchor=progress.anchor;d->initial_anchor=progress.anchor;d->base=boot_base(&d->scope);
   o.result.code=boot_reserve(&o,i,d->base,0,0);if(o.result.code!=GIN_HISTORY_OK) goto done;
-  o.result.code=gin_history_recovery_new(&d->scope,d->anchor,GIN_HISTORY_PAGE_DEFAULT,o.now,&d->recovery);
+  o.result.code=gin_history_recovery_new_until(&d->scope,d->anchor,o.page_limit,
+    o.now,o.deadline,&d->recovery);
   if(o.result.code!=GIN_HISTORY_OK) goto done;
  }
  while(o.result.drained<o.result.destinations) {
@@ -299,6 +319,7 @@ struct gin_account_history_bootstrap_result gin_account_history_bootstrap_contro
    if(o.result.pages>=GIN_HISTORY_PAGES_MAX*o.result.destinations) {o.result.code=GIN_HISTORY_LIMIT;goto done;}
    o.result.code=gin_history_recovery_next(d->recovery,o.now,&request);
    if(o.result.code!=GIN_HISTORY_OK) goto done;
+   if(o.recent) {request.cursor=GIN_HISTORY_LATEST;request.anchor=0;}
    o.inflight=i;
    o.result.code=boot_reserve(&o,SIZE_MAX,0,0,0);if(o.result.code!=GIN_HISTORY_OK) goto done;
    fetched=gin_history_fetch_controlled(in->http,in->policy,in->credential,in->topology,&d->scope,&request,&page,&control);
@@ -309,7 +330,8 @@ struct gin_account_history_bootstrap_result gin_account_history_bootstrap_contro
    }
    if(o.result.code==GIN_HISTORY_OK) {
     o.result.code=boot_reserve(&o,i,gin_history_page_owned_bytes(page),gin_history_page_count(page),1);
-    if(o.result.code==GIN_HISTORY_OK) o.result.code=gin_history_recovery_page(d->recovery,page,o.now);
+    if(o.result.code==GIN_HISTORY_OK) o.result.code=o.recent?
+      gin_history_recovery_recent(d->recovery,page,o.now):gin_history_recovery_page(d->recovery,page,o.now);
    }
    gin_history_page_free(page);o.inflight=SIZE_MAX;
    if(o.result.code!=GIN_HISTORY_OK) goto done;
