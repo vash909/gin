@@ -1,4 +1,5 @@
 """Real connected CLI: selected FIFO -> HTTPS while verified WSS keeps receiving."""
+from checkpoint_test_support import CHECKPOINT_MAGICS, checkpoint_file_id
 from pathlib import Path
 from typing import Any, cast
 import base64
@@ -262,13 +263,13 @@ def wait_checkpoint(test, proc, output, expected, timeout):
             test.assertEqual(len(data), after.st_size)
             test.assertGreaterEqual(len(data), 56)
             test.assertLessEqual(len(data), 8192)
-            test.assertEqual(data[:8], b'GINCP\x00\x00\x01')
+            test.assertIn(data[:8], CHECKPOINT_MAGICS)
             anchor, unknown, device, inode, size, key_size = struct.unpack_from('>6Q', data, 8)
             test.assertEqual((anchor, unknown), (0, 1))
             test.assertEqual(len(data), 56 + key_size)
             test.assertNotIn(startup.TOKEN.encode(), data)
             output_metadata = output.stat()
-            test.assertEqual((device, inode), (output_metadata.st_dev, output_metadata.st_ino))
+            test.assertEqual((device, inode), (checkpoint_file_id(output, data, output_metadata), output_metadata.st_ino))
             test.assertLessEqual(size, len(expected), 'checkpoint advanced beyond expected output')
             current = current_generation()  # no symlink following, including FIFO
             if identity(current) != identity(after):

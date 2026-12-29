@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Local HTTPS/WSS storage fixture; not history recovery or CLI readiness."""
+from checkpoint_test_support import CHECKPOINT_MAGICS, checkpoint_file_id
 import os
 import signal
 import stat
@@ -42,11 +43,12 @@ class Output(wire.Replan):
    self.assertEqual(logs,expected)
    cps=list(root.rglob(".gin.checkpoint"));self.assertEqual(len(cps),5)
    for cp in cps:
-    data=cp.read_bytes(); st=cp.stat(); log=(cp.parent/("out.saved" if fault=="replace" and cp.parent==root/"one" else "out")).stat()
+    log_path=cp.parent/("out.saved" if fault=="replace" and cp.parent==root/"one" else "out")
+    data=cp.read_bytes(); st=cp.stat(); log=log_path.stat()
     self.assertEqual(st.st_mode&0o7777,0o600);self.assertEqual(st.st_nlink,1)
-    self.assertEqual(data[:8],b"GINCP\0\0\1")
+    self.assertIn(data[:8], CHECKPOINT_MAGICS)
     self.assertEqual(int.from_bytes(data[32:40],"big"),log.st_ino)
-    self.assertEqual(int.from_bytes(data[24:32],"big"),log.st_dev)
+    self.assertEqual(int.from_bytes(data[24:32],"big"),checkpoint_file_id(log_path,data,log))
     self.assertEqual(int.from_bytes(data[40:48],"big"),log.st_size-(5 if fault=="partial" and cp.parent==root/"one" else 0))
     self.assertEqual(int.from_bytes(data[8:16],"big"),7 if cp.parent==root/"one" else 0)
     self.assertEqual(int.from_bytes(data[16:24],"big"),1)

@@ -9,13 +9,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
-static const unsigned char magic[8]={'G','I','N','C','P',0,0,1};
+static const unsigned char magic[7]={'G','I','N','C','P',0,0};
+enum { CHECKPOINT_DEVICE=1, CHECKPOINT_FILESYSTEM=2 };
 struct gin_checkpoint {
     const struct gin_root *root;
     int window, output, present, failed;
     struct stat expected, output_stat;
+    uint64_t filesystem_id;
     int64_t anchor;
     int unknown_before;
     size_t key_size;
@@ -107,17 +110,31 @@ static int stat_numbers(const struct stat *st, uint64_t n[3])
         (uintmax_t)n[1]==(uintmax_t)st->st_ino &&
         (uintmax_t)n[2]==(uintmax_t)st->st_size;
 }
+static uint64_t filesystem_id(int fd)
+{
+    struct statvfs volume;
+    uint64_t id;
+    if (fstatvfs(fd,&volume)==-1) return 0;
+    id=(uint64_t)volume.f_fsid;
+    return (uintmax_t)id==(uintmax_t)volume.f_fsid ? id : 0;
+}
 static enum gin_checkpoint_code decode(struct gin_checkpoint *h,
                                          const unsigned char *data, size_t n)
 {
     uint64_t anchor,unknown,actual[3],key_size;
-    if (n<56 || memcmp(data,magic,8)) return GIN_CHECKPOINT_MALFORMED;
+    if (n<56 || memcmp(data,magic,sizeof(magic)) ||
+        (data[7]!=CHECKPOINT_DEVICE && data[7]!=CHECKPOINT_FILESYSTEM))
+        return GIN_CHECKPOINT_MALFORMED;
     anchor=read_number(data+8);unknown=read_number(data+16);key_size=read_number(data+48);
     if (anchor>INT64_MAX || unknown>1 || (!anchor && !unknown) || key_size!=n-56)
         return GIN_CHECKPOINT_MALFORMED;
     if (key_size!=h->key_size || memcmp(data+56,h->key,h->key_size))
         return GIN_CHECKPOINT_SCOPE;
     if (!stat_numbers(&h->output_stat,actual)) return GIN_CHECKPOINT_IO;
+    if (data[7]==CHECKPOINT_FILESYSTEM) {
+        if (!h->filesystem_id) return GIN_CHECKPOINT_IO;
+        actual[0]=h->filesystem_id;
+    }
     if (read_number(data+24)!=actual[0] || read_number(data+32)!=actual[1] ||
         read_number(data+40)!=actual[2]) return GIN_CHECKPOINT_AMBIGUOUS;
     h->anchor=(int64_t)anchor;h->unknown_before=(int)unknown;
@@ -206,6 +223,7 @@ static enum gin_checkpoint_code checkpoint_open(const struct gin_root *root,
         gin_root_window_open(root,scope->network_slug,scope->target,scope->chantypes);
     if (h->window<0) { code=fs_error();goto fail; }
     code=output_guard(h,&lock,&h->output_stat);if (code!=GIN_CHECKPOINT_OK) goto fail;
+    h->filesystem_id=filesystem_id(output);
     code=load(h,&lock,cleanup);
     if (code!=GIN_CHECKPOINT_OK && code!=GIN_CHECKPOINT_UNKNOWN) goto fail;
     progress->anchor=h->anchor;progress->unknown_before=h->unknown_before;*out=h;
@@ -247,7 +265,10 @@ static int encode(struct gin_checkpoint *h, int64_t anchor, const struct stat *o
                    unsigned char *data, size_t *size)
 {
     struct bytes b={data,GIN_CHECKPOINT_BYTES_MAX};uint64_t st[3];
-    if (!stat_numbers(output,st) || !put(&b,magic,8) || !number(&b,(uint64_t)anchor) ||
+    unsigned char version=h->filesystem_id ? CHECKPOINT_FILESYSTEM : CHECKPOINT_DEVICE;
+    if (!stat_numbers(output,st)) return 0;
+    if (h->filesystem_id) st[0]=h->filesystem_id;
+    if (!put(&b,magic,sizeof(magic)) || !put(&b,&version,1) || !number(&b,(uint64_t)anchor) ||
         !number(&b,(uint64_t)h->unknown_before) || !number(&b,st[0]) || !number(&b,st[1]) ||
         !number(&b,st[2]) || !number(&b,(uint64_t)h->key_size) || !put(&b,h->key,h->key_size)) return 0;
     *size=GIN_CHECKPOINT_BYTES_MAX-b.left;return 1;

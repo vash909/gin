@@ -1,4 +1,5 @@
 """A complete persisted live append must leave guarded local progress metadata."""
+from checkpoint_test_support import CHECKPOINT_MAGICS, checkpoint_file_id
 import contextlib
 import json
 import os
@@ -32,14 +33,15 @@ class AutomaticCheckpoint(live.LivenessFixture):
         self.assertGreater(metadata.st_size, 0)
         self.assertLessEqual(metadata.st_size, 8192)
         data = checkpoint.read_bytes()
-        self.assertEqual(data[:8], b'GINCP\x00\x00\x01')
+        self.assertIn(data[:8], CHECKPOINT_MAGICS)
         anchor, unknown, device, inode, size, key_size = struct.unpack_from('>6Q', data, 8)
         # The initial empty REST page predates live ID17 and does not prove a
         # processed prefix through it. Preserve the unknown-baseline anchor0.
         self.assertEqual((anchor, unknown), (0, 1))
         output_metadata = output.stat()
         self.assertEqual((device, inode, size),
-                         (output_metadata.st_dev, output_metadata.st_ino, output_metadata.st_size))
+                         (checkpoint_file_id(output, data, output_metadata),
+                          output_metadata.st_ino, output_metadata.st_size))
         self.assertEqual(len(data), 56 + key_size)
 
 

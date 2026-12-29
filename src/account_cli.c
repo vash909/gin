@@ -71,6 +71,21 @@ static const char *discovery_error(struct gin_account_discovery_result result)
     return "unknown error";
 }
 
+static const char *checkpoint_error(enum gin_checkpoint_code code)
+{
+    switch (code) {
+    case GIN_CHECKPOINT_INVALID: return "invalid storage state";
+    case GIN_CHECKPOINT_UNSAFE: return "unsafe storage path";
+    case GIN_CHECKPOINT_MALFORMED: return "malformed checkpoint";
+    case GIN_CHECKPOINT_SCOPE: return "checkpoint scope mismatch";
+    case GIN_CHECKPOINT_AMBIGUOUS: return "checkpoint output identity or size mismatch";
+    case GIN_CHECKPOINT_NOMEM: return "out of memory";
+    case GIN_CHECKPOINT_IO: return "storage I/O failure";
+    case GIN_CHECKPOINT_OK: case GIN_CHECKPOINT_UNKNOWN: return NULL;
+    }
+    return NULL;
+}
+
 int gin_account_cli(int argc, char **argv)
 {
     const int signals[] = {SIGINT,SIGTERM,SIGHUP,SIGQUIT,SIGTSTP,SIGTTIN,SIGTTOU,SIGPIPE};
@@ -83,6 +98,7 @@ int gin_account_cli(int argc, char **argv)
     const char *failure = "gin: account initialization failed\n";
     const char *connection_phase = "WebSocket startup", *connection_error = NULL;
     const char *history_error = NULL;
+    const char *output_error = NULL;
     char origin[GIN_SESSION_ORIGIN_MAX + 1u];
     struct gin_credential credential = {0};
     struct gin_connect_settings settings = {0};
@@ -212,7 +228,10 @@ int gin_account_cli(int argc, char **argv)
         if (owner.focused != GIN_HISTORY_OK) history_error = gin_history_error(owner.focused);
         else if (owner.history.code != GIN_HISTORY_OK) history_error = gin_history_error(owner.history.code);
         break;
-    case GIN_ACCOUNT_OWNER_OUTPUT: failure = "gin: account output or checkpoint failed\n"; break;
+    case GIN_ACCOUNT_OWNER_OUTPUT:
+        failure = "gin: account output or checkpoint failed\n";
+        output_error = checkpoint_error(owner.output.code);
+        break;
     case GIN_ACCOUNT_OWNER_DISPATCH: failure = "gin: account event routing failed\n"; break;
     case GIN_ACCOUNT_OWNER_RECEIVE:
         connection_error = owner.receive == GIN_CONNECT_OK ? "invalid connection state" :
@@ -243,6 +262,8 @@ no_policy:
                                       connection_phase, connection_error);
         else if (history_error) fprintf(stderr, "gin: account history recovery failed (%s)\n",
                                         history_error);
+        else if (output_error) fprintf(stderr, "gin: account output or checkpoint failed (%s)\n",
+                                        output_error);
         else if (failure) fputs(failure, stderr);
         else fprintf(stderr, "gin: account discovery failed (%s: %s)\n",
                      discovery_phase(discovery.phase), discovery_error(discovery));

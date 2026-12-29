@@ -88,7 +88,8 @@ int main(void)
     assert(gin_checkpoint_close(&cp)==0);
     assert(renameat(legacy,GIN_CHECKPOINT_FILENAME,dir,GIN_CHECKPOINT_FILENAME)==0);
     net=openat(dir,GIN_CHECKPOINT_FILENAME,O_RDONLY|O_NOFOLLOW|O_CLOEXEC); assert(net>=0);
-    n=read(net,meta,sizeof(meta)); assert(n>56 && !memcmp(meta,"GINCP\0\0\1",8)); assert(close(net)==0);
+    n=read(net,meta,sizeof(meta)); assert(n>56 && !memcmp(meta,"GINCP\0\0",7));
+    assert((meta[7]==1 || meta[7]==2) && close(net)==0);
     assert(write(out,"extra\n",6)==6);
     progress.anchor=999; progress.unknown_before=17;
     assert(OPEN(&root,&s,out,&cp,&progress)==GIN_CHECKPOINT_AMBIGUOUS && !cp);

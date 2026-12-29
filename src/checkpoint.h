@@ -25,13 +25,14 @@ struct gin_checkpoint_write_result {
  * silently repaired. A log inode/size mismatch is AMBIGUOUS, not clean progress.
  * Stable binding excludes socket epoch/own nick; canonical destination follows
  * naming policy. No bearer, message body, read cursor or REST fetch cursor.
- * Local v1 storage is bounded canonical binary, not a recursive JSON decoder. */
+ * Local checkpoints use a bounded binary format. Writers prefer the
+ * filesystem ID when available; legacy records still require the device ID. */
 enum gin_checkpoint_code gin_checkpoint_open(const struct gin_root *,
     const struct gin_history_scope *, int output,
     struct gin_checkpoint **, struct gin_checkpoint_progress *);
 /* Explicit private codec opt-in. Only compiled trusted pure lexical callbacks;
  * NULL is invalid. Preparation and existing-window traversal share this codec.
- * Same borrowed lifetimes, guards and binary v1 identity as the legacy API.
+ * Uses the same borrowed lifetimes, guards and checkpoint format.
  * This is storage only, not account/root authentication or adoption. */
 enum gin_checkpoint_code gin_checkpoint_open_named(const struct gin_root *,
     const struct gin_history_scope *, int output,
