@@ -104,7 +104,7 @@ then sign in again so Gin can discover it at startup.
 | A sent line is absent from `out` | Gin writes no local echo. Check the remote outcome before sending again. |
 | Gin stops after a command | Check diagnostics and [allowed commands](CONTROL.md). Malformed input can stop the session. Use `//` for text beginning with a slash. |
 | Root is locked | Look for another owner. Leave `.gin.lock` in place even after shutdown. |
-| Login or TLS fails | Check the Grappa HTTPS origin, hostname, CA file and [protocol requirements](COMPATIBILITY.md). Never disable verification. |
+| Login fails | The error names the preflight, authentication or terminal stage. For TLS or preflight errors, check the Grappa HTTPS origin, CA file and [protocol requirements](COMPATIBILITY.md). |
 
 ## Recovery
 
@@ -131,8 +131,8 @@ If identity or size differs, preserve the original files and investigate.
 Do not truncate logs, edit checkpoints or loosen permissions. A checkpoint
 cannot prove delivery or rule out a duplicate tail.
 
-After login, Gin allows up to 5 seconds to connect, 15 seconds per request,
-and 10 seconds for each WebSocket topic to acknowledge a subscription.
+Gin allows up to 5 seconds to connect and 15 seconds per HTTPS request,
+including login. Each WebSocket topic has 10 seconds to acknowledge a subscription.
 Discovery has a 60-second deadline. The subsequent startup, including initial
 history, has a 60-second deadline through 64 topics and 300 seconds above that.
 The 128-subscription local limit includes account, network, status, own-nick

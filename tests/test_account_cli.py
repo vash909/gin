@@ -191,19 +191,29 @@ class CLI(wire.Replan):
                     if path == '/auth/login':
                         assert method == 'POST' and 'Authorization' not in headers
                         assert json.loads(body) == {'identifier': 'SyntheticUser', 'password': 'HiddenSentinel'}
+                        if discovery_fault == 'login-slow' and stop.wait(3.25):
+                            return
+                        if discovery_fault == 'login-rejected':
+                            c.sendall(b'HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+                            return
                         value = {'token': wire.TOKEN, 'subject': wire.ME}
                     else:
                         assert method == 'GET' and not body
                         if path == '/api/config':
                             assert 'Authorization' not in headers
                             value = {'server': 'grappa', 'protocol_version': 40, 'min_protocol_version': 3}
+                            if len(state['records']) == 1:
+                                if discovery_fault == 'login-preflight':
+                                    value = {'private': 'PrivateResponseSentinel'}
+                                if discovery_fault == 'login-slow' and stop.wait(3.25):
+                                    return
                         else:
                             assert headers['Authorization'] == 'Bearer ' + wire.TOKEN
                             if path == '/me': value = wire.ME
                             elif path == '/boot':
                                 if slow_boot and stop.wait(3.25):
                                     return
-                                value = {'private': 'PrivateResponseSentinel'} if discovery_fault == 'boot' else boot
+                                value = {'private': 'PrivateResponseSentinel'} if discovery_fault in ('boot', 'login-slow') else boot
                             else:
                                 if discovery_fault == 'history-auth':
                                     c.sendall(b'HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
@@ -248,7 +258,10 @@ class CLI(wire.Replan):
 
     def test_discovery_diagnostics(self):
         binary = os.environ.get('GIN_ACCOUNT_CLI_BINARY', str(ROOT / '.build/gin'))
-        cases = (('boot', 5, b'HTTPS topology: malformed-topology'),
+        cases = (('login-preflight', 1, b'preflight: malformed-config'),
+                 ('login-rejected', 2, b'authentication: unauthorized'),
+                 ('login-slow', 5, b'HTTPS topology: malformed-topology'),
+                 ('boot', 5, b'HTTPS topology: malformed-topology'),
                  ('upgrade', 8, b'WebSocket setup: handshake'),
                  ('queries', 8, b'WebSocket query inventory: malformed-topology'),
                  ('session-upgrade', 11, b'WebSocket startup: handshake'),
@@ -262,13 +275,15 @@ class CLI(wire.Replan):
                                        '-a', str(self.certdir / 'ca.pem')], slave, cwd=tmp)
                     try:
                         transcript = b''
-                        end = time.monotonic() + 5
-                        while b'Password: ' not in transcript and time.monotonic() < end:
-                            if select.select([master], [], [], .05)[0]:
-                                transcript += os.read(master, 16384)
-                        self.assertIn(b'Password: ', transcript)
-                        self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
-                        os.write(master, b'HiddenSentinel\n')
+                        if fault != 'login-preflight':
+                            end = time.monotonic() + 5
+                            while (b'Password: ' not in transcript and proc.poll() is None
+                                   and time.monotonic() < end):
+                                if select.select([master], [], [], .05)[0]:
+                                    transcript += os.read(master, 16384)
+                            self.assertIn(b'Password: ', transcript)
+                            self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+                            os.write(master, b'HiddenSentinel\n')
                         self.assertEqual(proc.wait(timeout=5), 1)
                         transcript = drain_pty(master, transcript, time.monotonic() + 1)
                     finally:
@@ -281,8 +296,10 @@ class CLI(wire.Replan):
                         expected = notice + b'gin: ' + phase + b' (' + diagnostic + b')\r\n'
                     else:
                         self.assertEqual(list(Path(tmp).iterdir()), [])
-                        expected = b'gin: account discovery failed (' + diagnostic + b')\r\n'
-                    self.assertEqual(transcript, b'Password: ' + expected)
+                        phase = b'login' if fault in ('login-preflight', 'login-rejected') else b'discovery'
+                        expected = b'gin: account ' + phase + b' failed (' + diagnostic + b')\r\n'
+                    prompt = b'' if fault == 'login-preflight' else b'Password: '
+                    self.assertEqual(transcript, prompt + expected)
                 finally:
                     os.close(master)
                     os.close(slave)
