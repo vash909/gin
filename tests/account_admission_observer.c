@@ -2,7 +2,7 @@
 /* Real owner composition with explicit private observation/stop/BUSY seams. */
 #include "../src/account_owner.h"
 #include "gin_input.h"
-#include "gin_session.h"
+#include "interactive_login.h"
 #include <fcntl.h>
 #include <errno.h>
 #include <stdio.h>
@@ -126,19 +126,20 @@ struct gin_account_fifo_result gin_account_owner_run_fifo(const struct gin_accou
  if(result.has_query_submission)operation_record("U",result.query_submission_id,(int)result.query_submission_code,0,0,0);
  return result;
 }
-/* Explicit private positive setup profile: Memcheck can exceed the account
- * CLI's 1500ms handshake budget before the first HTTP request. Keep real TLS,
- * identity, transport and owner deadlines; change only per-request/join caps.
- * Ordinary observer runs retain all production CLI timeouts. */
-static long setup_budget(long ordinary,long instrumented)
+/* Memcheck can exceed the CLI's login handshake budget. The instrumented
+ * positive profile widens only the two login HTTP deadlines. */
+static struct gin_interactive_result observed_login(const struct gin_auth_settings *settings,
+ const struct gin_protocol_policy *policy,const char *identifier,struct gin_http_control *control,
+ struct gin_credential *credential)
 {
+ struct gin_auth_settings login_settings=*settings;
  const char *profile=getenv("GIN_ACCOUNT_DYNAMIC_SETUP_PROFILE");
- return profile&&!strcmp(profile,"instrumented-positive")?instrumented:ordinary;
+ if(profile && !strcmp(profile,"instrumented-positive")) {
+  login_settings.connect_ms=30000L;
+  login_settings.total_ms=60000L;
+ }
+ return gin_interactive_login(&login_settings,policy,identifier,control,credential);
 }
-#undef GIN_SESSION_CONNECT_MS
-#undef GIN_SESSION_TOTAL_MS
-#undef GIN_SESSION_JOIN_MS
-#define GIN_SESSION_CONNECT_MS setup_budget(1500L,30000L)
-#define GIN_SESSION_TOTAL_MS setup_budget(3000L,60000L)
-#define GIN_SESSION_JOIN_MS setup_budget(3000L,30000L)
+#define gin_interactive_login observed_login
 #include "../src/account_cli.c"
+#undef gin_interactive_login
