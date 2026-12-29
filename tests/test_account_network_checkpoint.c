@@ -76,7 +76,8 @@ int main(void)
     shut(&cp,r.lockfd);
     fd=openat(dir,GIN_CHECKPOINT_FILENAME,O_RDONLY|O_NOFOLLOW|O_CLOEXEC); assert(fd>=0);
     assert(fstat(fd,&st)==0 && (st.st_mode&07777)==0600 && st.st_nlink==1);
-    n=read(fd,bytes,sizeof(bytes)); assert(n>56 && !memcmp(bytes,"GINCP\0\0\1",8)); assert(close(fd)==0);
+    n=read(fd,bytes,sizeof(bytes)); assert(n>56 && !memcmp(bytes,"GINCP\0\0",7));
+    assert((bytes[7]==1 || bytes[7]==2) && close(fd)==0);
     assert(gin_name_prepare(s.network_slug,s.target,s.chantypes,&legacy)==0);
     assert(fstatat(dir,legacy.window_component,&st,AT_SYMLINK_NOFOLLOW)==-1 && errno==ENOENT);
     /* A real, valid old STATUS checkpoint is never a network fallback. */

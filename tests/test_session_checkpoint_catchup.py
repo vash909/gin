@@ -4,6 +4,7 @@ Independent snapshots supply ID18 then ID20 while live ID19 then ID21 is staged.
 The third retained visible history is only ID20: no historical-gap, durability,
 exactly-once, or complete-history claim is made.
 """
+from checkpoint_test_support import CHECKPOINT_MAGICS, checkpoint_file_id
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -93,13 +94,14 @@ class CheckpointCatchup(reconnect.ReconnectFixture):
         self.assertEqual(metadata.st_nlink, 1)
         self.assertLessEqual(metadata.st_size, 8192)
         data = path.read_bytes()
-        self.assertEqual(data[:8], b'GINCP\x00\x00\x01')
+        self.assertIn(data[:8], CHECKPOINT_MAGICS)
         self.assertGreaterEqual(len(data), 56)
         saved, unknown, device, inode, size, keylen = struct.unpack_from('>6Q', data, 8)
         self.assertEqual(len(data), 56 + keylen)
         current = output.stat()
         return ((saved, unknown) == (anchor, 1) and
-                (device, inode, size) == (current.st_dev, current.st_ino, current.st_size))
+                (device, inode, size) == (checkpoint_file_id(output, data, current),
+                                          current.st_ino, current.st_size))
 
     def test_actual_cli_restart_stages_live_until_unknown_prefix_catchup(self):
         binary = live.REPO / '.build/gin'

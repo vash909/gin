@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Production account FIFO routing after guarded dynamic QUERY admission."""
+from checkpoint_test_support import CHECKPOINT_MAGICS
 import array
 import contextlib
 import fcntl
@@ -890,7 +891,7 @@ class DynamicFIFO(unittest.TestCase):
                 self.assertTrue(until(lambda: output.read_bytes() == dynamic.line(10)))
             self.assertEqual(process.returncode, 0)
             data = checkpoint.read_bytes()
-            self.assertEqual(data[:8], b'GINCP\x00\x00\x01')
+            self.assertIn(data[:8], CHECKPOINT_MAGICS)
             self.assertEqual(int.from_bytes(data[32:40], 'big'), output.stat().st_ino)
             self.assertEqual(int.from_bytes(data[40:48], 'big'), output.stat().st_size)
             self.assertEqual(int.from_bytes(data[8:16], 'big'), 10)
@@ -912,7 +913,7 @@ class DynamicFIFO(unittest.TestCase):
                 self.assertTrue(until(lambda: output.read_bytes() == dynamic.line(10)))
             self.assertEqual(process.returncode, 0)
             data = checkpoint.read_bytes()
-            self.assertEqual(data[:8], b'GINCP\x00\x00\x01')
+            self.assertIn(data[:8], CHECKPOINT_MAGICS)
             self.assertEqual(int.from_bytes(data[32:40], 'big'), output.stat().st_ino)
             self.assertEqual(int.from_bytes(data[40:48], 'big'), output.stat().st_size)
             checkpoint.unlink()
@@ -936,7 +937,7 @@ class DynamicFIFO(unittest.TestCase):
                 self.assertTrue(until(lambda: output.read_bytes() == dynamic.line(10) + dynamic.line(942)))
             self.assertEqual(process.returncode, 0)
             data = checkpoint.read_bytes()
-            self.assertEqual(data[:8], b'GINCP\x00\x00\x01')
+            self.assertIn(data[:8], CHECKPOINT_MAGICS)
             self.assertEqual(int.from_bytes(data[32:40], 'big'), output.stat().st_ino)
             self.assertEqual(int.from_bytes(data[40:48], 'big'), output.stat().st_size)
             self.assertEqual(int.from_bytes(data[8:16], 'big'), 10, msg='GIN_RESTART_LIVE_MAX')

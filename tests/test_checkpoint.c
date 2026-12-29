@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -43,6 +44,47 @@ static void lock_still_held(const char *binary, const char *root)
     if (!pid) { char *const args[]={(char *)binary,"probe",(char *)root,NULL}; execv(binary,args); _exit(127); }
     assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && WEXITSTATUS(status)==0);
 }
+#ifndef GIN_CHECKPOINT_FAULT
+static void check_filesystem_identity(const struct gin_root *root,
+    const struct gin_history_scope *scope, int output, int dir)
+{
+    struct stat stats;
+    struct statvfs volume;
+    struct gin_checkpoint *checkpoint=NULL;
+    struct gin_checkpoint_progress progress={0};
+    unsigned char header[48], legacy[9];
+    uint64_t value=0;
+    size_t i;
+    int fd;
+    assert(fstatvfs(output,&volume)==0 && fstat(output,&stats)==0);
+    if (!volume.f_fsid) return;
+    fd=openat(dir,GIN_CHECKPOINT_FILENAME,O_RDWR|O_NOFOLLOW|O_CLOEXEC);
+    assert(fd>=0 && pread(fd,header,sizeof(header),0)==(ssize_t)sizeof(header));
+    assert(!memcmp(header,"GINCP\0\0\2",8));
+    for(i=24;i<32;i++) value=(value<<8)|header[i];
+    assert(value==(uint64_t)volume.f_fsid);
+    /* A different filesystem must fail even with identical inode and size. */
+    header[24]^=1;
+    assert(pwrite(fd,header+24,8,24)==8);
+    assert(gin_checkpoint_open(root,scope,output,&checkpoint,&progress)==GIN_CHECKPOINT_AMBIGUOUS && !checkpoint);
+    header[24]^=1;
+    /* Legacy v1 uses the exact device and is still readable. */
+    legacy[0]=1;value=(uint64_t)stats.st_dev;
+    for(i=0;i<8;i++) { legacy[8-i]=(unsigned char)(value&255u);value>>=8; }
+    assert(pwrite(fd,legacy,1,7)==1);
+    legacy[8]^=1;
+    assert(pwrite(fd,legacy+1,8,24)==8);
+    assert(gin_checkpoint_open(root,scope,output,&checkpoint,&progress)==GIN_CHECKPOINT_AMBIGUOUS && !checkpoint);
+    legacy[8]^=1;
+    assert(pwrite(fd,legacy+1,8,24)==8 && close(fd)==0);
+    assert(gin_checkpoint_open(root,scope,output,&checkpoint,&progress)==GIN_CHECKPOINT_OK && progress.anchor==7);
+    append_record(output,"legacy migrated on append");
+    assert(gin_checkpoint_commit(checkpoint,7).code==GIN_CHECKPOINT_OK);
+    assert(gin_checkpoint_close(&checkpoint)==0);
+    fd=openat(dir,GIN_CHECKPOINT_FILENAME,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    assert(fd>=0 && read(fd,header,8)==8 && !memcmp(header,"GINCP\0\0\2",8) && close(fd)==0);
+}
+#endif
 int main(int argc, char **argv)
 {
     const char *tmp=getenv("TMPDIR");
@@ -91,6 +133,9 @@ int main(int argc, char **argv)
     assert(gin_checkpoint_open(&root,&scope,output,&cp,&progress)==GIN_CHECKPOINT_OK);
     assert(progress.anchor==7 && progress.unknown_before==1);
     assert(gin_checkpoint_close(&cp)==0);
+#ifndef GIN_CHECKPOINT_FAULT
+    check_filesystem_identity(&root,&scope,output,dir);
+#endif
 #ifdef GIN_CHECKPOINT_FAULT
     {
         unsigned char previous[GIN_CHECKPOINT_BYTES_MAX],current[GIN_CHECKPOINT_BYTES_MAX];

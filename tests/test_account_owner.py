@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Private owner tracer: verified local HTTPS/WSS, not CLI qualification."""
+from checkpoint_test_support import CHECKPOINT_MAGICS, checkpoint_file_id
 import base64, contextlib, hashlib, json, os, signal, socket, stat
 import subprocess, tempfile, threading, time, unittest
 from pathlib import Path
@@ -128,10 +129,11 @@ class Owner(wire.Replan):
     self.assertEqual(snapshot(),expected)
     cps=list(root.rglob('.gin.checkpoint'));self.assertEqual(len(cps),6)
     for cp in cps:
-     data=cp.read_bytes();log=(cp.parent/'out').stat()
-     self.assertEqual(data[:8],b'GINCP\0\0\1');self.assertEqual(int.from_bytes(data[8:16],'big'),20 if cp.parent.name=='#old1' else 10)
+     log_path=cp.parent/'out';data=cp.read_bytes();log=log_path.stat()
+     self.assertIn(data[:8], CHECKPOINT_MAGICS);self.assertEqual(int.from_bytes(data[8:16],'big'),20 if cp.parent.name=='#old1' else 10)
      self.assertEqual(int.from_bytes(data[16:24],'big'),1)
-     self.assertEqual(tuple(int.from_bytes(data[i:i+8],'big') for i in (24,32,40)),(log.st_dev,log.st_ino,log.st_size))
+     self.assertEqual(tuple(int.from_bytes(data[i:i+8],'big') for i in (24,32,40)),
+                      (checkpoint_file_id(log_path,data,log),log.st_ino,log.st_size))
      self.assertIn(origin.encode(),data);self.assertIn(wire.ME['id'].encode(),data)
     self.assertFalse((root/'one/#aquiet/.gin.checkpoint').exists())
     for p in root.rglob('*'):

@@ -140,9 +140,9 @@ and conversation topics. If the full plan would exceed Phoenix's default of
 100 topics, Gin omits unused network-level event topics. Status and conversation
 subscriptions remain in the plan.
 If startup fails, record the phase printed by Gin. For a history error, check
-server availability and plaintext compatibility. For an output or
-checkpoint error, stop all owners and inspect the private tree before
-retrying. See the [live restart record](COMPATIBILITY.md). Keep logs,
+server availability and plaintext compatibility. Output errors report the
+storage or checkpoint category when available. Stop all owners and inspect
+the private tree before retrying. See the [live restart record](COMPATIBILITY.md). Keep logs,
 credentials and private identifiers out of public reports.
 
 ## Try the installed workflow offline

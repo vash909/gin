@@ -138,7 +138,7 @@ upfront for curl, tar, xz, bzip2, sha256sum, cmake, make and musl-gcc. Then run:
 
 ```sh
 make clean
-make CC=musl-gcc CURL_CONFIG="$GIN_MUSL_PREFIX/bin/curl-config" \
+GIN_TEST_STATVFS_MUSL=1 make CC=musl-gcc CURL_CONFIG="$GIN_MUSL_PREFIX/bin/curl-config" \
   JANSSON_CFLAGS="-I$GIN_MUSL_PREFIX/include" \
   JANSSON_LIBS="-L$GIN_MUSL_PREFIX/lib -ljansson" LDFLAGS=-static check
 CURL_CONFIG_MUSL="$GIN_MUSL_PREFIX/bin/curl-config" sh scripts/check.sh --full

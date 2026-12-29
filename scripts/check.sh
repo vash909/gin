@@ -25,7 +25,7 @@ case ${1-} in
         : "${CURL_CONFIG_MUSL:?Set CURL_CONFIG_MUSL to a genuine musl TLS libcurl curl-config}"
         make CURL_CONFIG="$host_curl_config" clean
         musl_prefix=$(dirname "$(dirname "$CURL_CONFIG_MUSL")")
-        make CC=musl-gcc CURL_CONFIG="$CURL_CONFIG_MUSL" \
+        GIN_TEST_STATVFS_MUSL=1 make CC=musl-gcc CURL_CONFIG="$CURL_CONFIG_MUSL" \
             JANSSON_CFLAGS="-I$musl_prefix/include" JANSSON_LIBS="-L$musl_prefix/lib -ljansson" LDFLAGS=-static check
         make CURL_CONFIG="$host_curl_config" clean
         bmake CC=cc CURL_CONFIG="$host_curl_config" check-build

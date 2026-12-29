@@ -107,6 +107,8 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: sh scripts/build-musl-http.sh
       - name: musl libc and actual musl TLS libcurl
+        env:
+          GIN_TEST_STATVFS_MUSL: '1'
         run: make CC=musl-gcc CURL_CONFIG="$RUNNER_TEMP/gin-musl/bin/curl-config" JANSSON_CFLAGS="-I$RUNNER_TEMP/gin-musl/include" JANSSON_LIBS="-L$RUNNER_TEMP/gin-musl/lib -ljansson" LDFLAGS=-static check
       - name: Restore or build native WebSocket curl
         uses: ./.github/actions/host-curl

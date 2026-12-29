@@ -181,8 +181,13 @@ protection from a malicious same-UID process. No bearer or message body is store
 
 The stable binding includes exact origin, credential `subject_id` UUID (not the
 display subject), numeric network ID, exact slug, canonical target, chantypes and
-plaintext role policy, plus checked output device/inode/size. Socket epoch and
-own nick scope each transient attempt, not the durable anchor. Validated missing
+plaintext role policy, plus checked output filesystem identity, inode and size.
+New records use the filesystem ID reported by `fstatvfs` when available. The
+representation of this value can vary between C libraries.
+Legacy records use the device number and upgrade on the next successful append
+after validation. A filesystem that reports no ID continues to use the device
+number. Socket epoch and own nick scope each transient attempt, not the durable
+anchor. Validated missing
 metadata means anchor 0 and `unknown_before=1`; malformed/unsafe metadata,
 scope mismatch or inode/size ambiguity instead stop without append, repair or
 truncation. Missing metadata is considered UNKNOWN only after its existing

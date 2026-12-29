@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """First quiet new QUERY focused history tracer, not account READY."""
+from checkpoint_test_support import CHECKPOINT_MAGICS, checkpoint_file_id
 import base64
 import contextlib
 import hashlib
@@ -586,21 +587,24 @@ class QuietHistory(unittest.TestCase):
                                 'one/@aaron/out': (expected_line('rest-ten')+expected_line('rest-twenty')+(expected_line('selected-same-id')+expected_line('live-high') if expanded else b'')+(expected_line('steady-new') if scenario=='handoff' else b'')) if held else b''})
         cp = root/'one/@peer/.gin.checkpoint'
         checkpoint = cp.read_bytes()
-        st = (cp.parent/'out').stat()
+        old_output = cp.parent/'out'
+        st = old_output.stat()
         self.assertIsNotNone(initial_checkpoint)
         assert initial_checkpoint is not None
         self.assertEqual(checkpoint[:24], initial_checkpoint[:24])
         self.assertEqual(checkpoint[24:40], initial_checkpoint[24:40])
         self.assertEqual(checkpoint[48:], initial_checkpoint[48:])
         self.assertNotEqual(checkpoint[40:48], initial_checkpoint[40:48])
-        self.assertEqual(checkpoint[:8], b'GINCP\0\0\1')
-        self.assertEqual([int.from_bytes(checkpoint[i:i+8], 'big') for i in range(8,48,8)], [0,1,st.st_dev,st.st_ino,st.st_size])
+        self.assertIn(checkpoint[:8], CHECKPOINT_MAGICS)
+        self.assertEqual([int.from_bytes(checkpoint[i:i+8], 'big') for i in range(8,48,8)],
+                         [0,1,checkpoint_file_id(old_output,checkpoint,st),st.st_ino,st.st_size])
         if held:
             selected = root/'one/@aaron/out'
             selected_cp = selected.with_name('.gin.checkpoint').read_bytes()
             sm = selected.stat()
-            self.assertEqual(selected_cp[:8], b'GINCP\0\0\1')
-            self.assertEqual([int.from_bytes(selected_cp[i:i+8], 'big') for i in range(8,48,8)], [0,1,sm.st_dev,sm.st_ino,sm.st_size])
+            self.assertIn(selected_cp[:8], CHECKPOINT_MAGICS)
+            self.assertEqual([int.from_bytes(selected_cp[i:i+8], 'big') for i in range(8,48,8)],
+                             [0,1,checkpoint_file_id(selected,selected_cp,sm),sm.st_ino,sm.st_size])
             self.assertEqual(set(root.rglob('.gin.checkpoint')), {cp, selected.with_name('.gin.checkpoint')} | ({root/'one/.gin.checkpoint'} if scenario=='status' else set()))
             self.assertTrue(state['held_receipt']['handler_still_held'])
         else:

@@ -106,10 +106,13 @@ bmake CC=cc check-build
 python3 tests/test_make_dependencies.py bmake
 python3 tests/test_install.py bmake
 make clean
-make CC=musl-gcc CURL_CONFIG="$GIN_MUSL_PREFIX/bin/curl-config" \
+GIN_TEST_STATVFS_MUSL=1 make CC=musl-gcc CURL_CONFIG="$GIN_MUSL_PREFIX/bin/curl-config" \
   JANSSON_CFLAGS="-I$GIN_MUSL_PREFIX/include" \
   JANSSON_LIBS="-L$GIN_MUSL_PREFIX/lib -ljansson" LDFLAGS=-static check
 ```
+
+`GIN_TEST_STATVFS_MUSL` selects musl's filesystem ID representation for the
+Python checkpoint fixtures when the host Python uses a different C library.
 
 Use strict warning flags supplied by the Makefile even when overriding CFLAGS.
 Sanitizers and Valgrind are development-only, not runtime requirements.

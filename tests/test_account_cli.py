@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Actual production CLI, synthetic credentials, controlling PTY and strict TLS."""
+from checkpoint_test_support import CHECKPOINT_MAGICS, checkpoint_file_id
 import base64
 import contextlib
 import errno
@@ -371,9 +372,9 @@ class CLI(wire.Replan):
             if got != data: return False
             if not data: continue
             record, _ = self.pinned_bytes(root / Path(path).parent / '.gin.checkpoint')
-            self.assertEqual(record[:8], b'GINCP\0\0\1')
+            self.assertIn(record[:8], CHECKPOINT_MAGICS)
             self.assertEqual(tuple(int.from_bytes(record[i:i+8], 'big') for i in (8,16,24,32,40)),
-                             (anchors.get(path, 10),1,log.st_dev,log.st_ino,log.st_size))
+                             (anchors.get(path, 10),1,checkpoint_file_id(root / path, record, log),log.st_ino,log.st_size))
             self.assertIn(origin.encode(), record); self.assertIn(wire.ME['id'].encode(), record)
         return True
 
