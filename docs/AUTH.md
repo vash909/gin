@@ -106,7 +106,7 @@ make `JANSSON_CFLAGS` / `JANSSON_LIBS` overrides. Genuine musl builds must selec
 matching prefix headers/archive explicitly, never host pkg-config:
 
 ```sh
-make CC=musl-gcc CURL_CONFIG="$GIN_MUSL_PREFIX/bin/curl-config" \
+GIN_TEST_STATVFS_MUSL=1 make CC=musl-gcc CURL_CONFIG="$GIN_MUSL_PREFIX/bin/curl-config" \
   JANSSON_CFLAGS="-I$GIN_MUSL_PREFIX/include" \
   JANSSON_LIBS="-L$GIN_MUSL_PREFIX/lib -ljansson" LDFLAGS=-static check
 ```
