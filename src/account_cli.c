@@ -81,12 +81,12 @@ int gin_account_cli(int argc, char **argv)
     int root_seen = 0, ca_seen = 0, result = 1, initialized = 0, quarantined = 0;
     int diagnostic_failed = 0;
     const char *failure = "gin: account initialization failed\n";
+    const char *login_phase = NULL, *login_error = NULL;
     const char *connection_phase = "WebSocket startup", *connection_error = NULL;
     const char *history_error = NULL;
     char origin[GIN_SESSION_ORIGIN_MAX + 1u];
     struct gin_credential credential = {0};
     struct gin_connect_settings settings = {0};
-    struct gin_connect_settings account_settings;
     struct gin_topology *topology = NULL;
     struct gin_account_plan *plan = NULL;
     struct gin_root root = GIN_ROOT_INITIALIZER;
@@ -143,11 +143,11 @@ int gin_account_cli(int argc, char **argv)
     for (i = 0; i < 8; i++) sigdelset(&running, signals[i]);
     if (sigprocmask(SIG_SETMASK, &running, NULL) != 0) goto cleanup;
     settings.http.origin = origin; settings.http.ca_file = ca;
-    settings.http.connect_ms = GIN_SESSION_CONNECT_MS;
-    settings.http.total_ms = GIN_SESSION_TOTAL_MS;
+    settings.http.connect_ms = ACCOUNT_CONNECT_MS;
+    settings.http.total_ms = ACCOUNT_REQUEST_MS;
     settings.policy.client_protocol = GIN_SESSION_CLIENT_PROTOCOL;
     settings.policy.required_server_protocol = GIN_SESSION_SERVER_MIN;
-    settings.join_ms = GIN_SESSION_JOIN_MS;
+    settings.join_ms = ACCOUNT_JOIN_MS;
     if (gin_http_global_init() != GIN_HTTP_OK) goto cleanup;
     initialized = 1;
     failure = "gin: account login failed\n";
@@ -155,14 +155,19 @@ int gin_account_cli(int argc, char **argv)
     if (login.reason != GIN_INTERACTIVE_OK) {
         if (login.tty != TP_RESTORE &&
             (account_stop || (login.tty == TP_INTERRUPTED && login.interrupted))) result = 0;
+        if (login.tty == TP_RESTORE) {
+            login_phase = "terminal"; login_error = "restore failed";
+        } else if (login.reason == GIN_INTERACTIVE_PROTOCOL) {
+            login_phase = "preflight"; login_error = gin_protocol_error(login.protocol);
+        } else if (login.reason == GIN_INTERACTIVE_AUTH) {
+            login_phase = "authentication"; login_error = gin_auth_error(login.auth);
+        } else if (login.reason == GIN_INTERACTIVE_TTY) {
+            login_phase = "terminal"; login_error = "password input failed";
+        }
         goto cleanup;
     }
     if (account_stop) { result = 0; goto cleanup; }
-    account_settings = settings;
-    account_settings.http.connect_ms = ACCOUNT_CONNECT_MS;
-    account_settings.http.total_ms = ACCOUNT_REQUEST_MS;
-    account_settings.join_ms = ACCOUNT_JOIN_MS;
-    discovery = gin_account_discover(&account_settings, &credential, "#&+!", &stop,
+    discovery = gin_account_discover(&settings, &credential, "#&+!", &stop,
                                     ACCOUNT_DISCOVERY_STARTUP_MS, &topology);
     quarantined = discovery.quarantined;
     if (discovery.code != GIN_DISCOVERY_OK) {
@@ -199,7 +204,7 @@ int gin_account_cli(int argc, char **argv)
      * Existing decoders reject encrypted content. No encryption implementation. */
 
     input.root = &root; input.plan = plan; input.topology = topology;
-    input.settings = &account_settings; input.credential = &credential;
+    input.settings = &settings; input.credential = &credential;
     input.chantypes = "#&+!"; input.encryption = GIN_RENDER_MODE_PLAIN;
     input.stop = &stop;
     input.phase = account_phase; input.phase_context = &connection_phase;
@@ -239,7 +244,9 @@ cleanup:
     if (sigprocmask(SIG_SETMASK, &original, NULL) != 0) result = 1;
 no_policy:
     if (result && !diagnostic_failed) {
-        if (connection_error) fprintf(stderr, "gin: account connection failed (%s: %s)\n",
+        if (login_error) fprintf(stderr, "gin: account login failed (%s: %s)\n",
+                                 login_phase, login_error);
+        else if (connection_error) fprintf(stderr, "gin: account connection failed (%s: %s)\n",
                                       connection_phase, connection_error);
         else if (history_error) fprintf(stderr, "gin: account history recovery failed (%s)\n",
                                         history_error);
